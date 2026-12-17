@@ -906,7 +906,7 @@ async function saveConfig() {
 }
 
 // ---------- view routing ----------
-const VIEWS = ["apps", "plugins"];
+const VIEWS = ["apps", "discover", "plugins"];
 
 function viewFromHash() {
   const name = (location.hash || "#apps").replace(/^#\/?/, "");

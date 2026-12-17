@@ -192,7 +192,6 @@ main {
   margin: 0 auto;
   padding: 20px 22px 110px;
 }
-.discover-panel { margin-bottom: 16px; }
 .panel {
   background: var(--bg-elev);
   border: 1px solid var(--border);
@@ -211,6 +210,8 @@ main {
 .hint { color: var(--muted); font-size: 12.5px; margin: 0 0 12px; }
 .meta { color: var(--muted); font-size: 12px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+#runs-section { margin-top: 16px; }
 
 /* ---------- Apps table ---------- */
 .table-wrap {
