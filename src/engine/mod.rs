@@ -713,6 +713,7 @@ fn plan_app(app: &ResolvedApp) -> PlanApp {
         }),
         include_paths: app.include_paths.clone(),
         exclude_paths: app.exclude_paths.clone(),
+        using_fallback: app.using_fallback,
         pre_backup: app.plugin.hooks.pre_backup.iter().map(|h| h.describe()).collect(),
         post_backup: app.plugin.hooks.post_backup.iter().map(|h| h.describe()).collect(),
         restore_command: app.plugin.restore.as_ref().map(|r| r.command.clone()),
@@ -776,6 +777,8 @@ pub struct PlanApp {
     pub entity: Option<PlannedEntity>,
     pub include_paths: Vec<PathBuf>,
     pub exclude_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub using_fallback: bool,
     pub pre_backup: Vec<String>,
     pub post_backup: Vec<String>,
     #[serde(default)]
@@ -891,6 +894,7 @@ mod tests {
             plugin: manifest,
             include_paths: vec![PathBuf::from("/var/lib/postgresql")],
             exclude_paths: Vec::new(),
+            using_fallback: false,
         };
         let plan = plan_app(&app);
         assert_eq!(plan.plugin, "postgres");

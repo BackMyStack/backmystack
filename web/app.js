@@ -193,7 +193,9 @@ function renderApps(ov) {
     // Plugin / Entity
     const tdPlugin = el("td", "col-plugin");
     tdPlugin.appendChild(el("div", "plugin-line", app.plugin_name || app.plugin));
-    tdPlugin.appendChild(el("div", "meta", `plugin: ${app.plugin}`));
+    const pluginMeta = el("div", "meta", `plugin: ${app.plugin}`);
+    if (app.using_fallback) pluginMeta.appendChild(el("span", "badge warn", "generic fallback"));
+    tdPlugin.appendChild(pluginMeta);
     if (app.entity) {
       const line = el("div", "entity-line");
       line.appendChild(el("span", "badge", app.entity.runtime));

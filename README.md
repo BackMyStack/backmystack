@@ -87,8 +87,16 @@ Plain, browsable layout, restorable without backmystack:
 ## Plugins
 
 Built-ins live in `plugins/<app-id>/plugin.yaml` and are embedded in the binary
-(`postgres`, `immich`, `proxmox-lxc`); user manifests in
+(`postgres`, `immich`, `proxmox-lxc`, `nextcloud`, `jellyfin`, `paperless-ngx`,
+`docker-generic`); user manifests in
 `~/.config/backmystack/plugins/<app-id>/plugin.yaml` override them.
+
+`docker-generic` is a **fallback plugin**: its matcher sets `fallback: true` and
+`runtimes: [docker, podman]`, so it only resolves containers that no specific
+plugin matched and that expose bind mounts (app id = container-name slug,
+include paths = all mount sources). It backs up raw mounts without hooks — use a
+dedicated plugin or pin an explicit app for databases. Specific plugins and
+explicit pins always win.
 
 - Four hook phases: `pre_backup`, `post_backup`, `pre_restore`, `post_restore`.
 - Hooks are `preset` (`pg_dump`, `mysqldump`, `vzdump`), `exec` (argv + context

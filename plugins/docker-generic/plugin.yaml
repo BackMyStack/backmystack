@@ -1,0 +1,14 @@
+api_version: v1
+id: docker-generic
+name: Generic Docker app
+version: 1.0.0
+description: Fallback for Docker/Podman containers without a specific plugin. Backs up every bind mount; use a dedicated plugin or hooks for databases.
+matchers:
+  runtimes:
+    - docker
+    - podman
+  fallback: true
+include_paths:
+  - "*"
+exclude_paths: []
+hooks: {}

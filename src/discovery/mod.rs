@@ -27,6 +27,34 @@ pub enum RuntimeKind {
     Host,
 }
 
+impl RuntimeKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RuntimeKind::Docker => "docker",
+            RuntimeKind::Podman => "podman",
+            RuntimeKind::ProxmoxLxc => "proxmox_lxc",
+            RuntimeKind::ProxmoxVm => "proxmox_vm",
+            RuntimeKind::Host => "host",
+        }
+    }
+}
+
+fn slugify(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in raw.chars() {
+        let lc = c.to_ascii_lowercase();
+        if lc.is_ascii_alphanumeric() || lc == '_' {
+            out.push(lc);
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MountPoint {
     pub source: PathBuf,
@@ -60,6 +88,9 @@ pub struct ResolvedApp {
     pub plugin: PluginManifest,
     pub include_paths: Vec<PathBuf>,
     pub exclude_paths: Vec<PathBuf>,
+    /// True when resolved by a fallback plugin (e.g. `docker-generic`).
+    #[serde(default)]
+    pub using_fallback: bool,
 }
 
 #[async_trait]
@@ -103,6 +134,7 @@ impl PluginMatcher {
         let mut apps: Vec<ResolvedApp> = Vec::new();
         let mut warnings: Vec<UnmappedWarning> = Vec::new();
         let mut used_entities: Vec<usize> = Vec::new();
+        let mut unmatched: Vec<usize> = Vec::new();
 
         // 1. Explicit config pins with an entity target.
         for (app_id, ov) in &config.apps {
@@ -173,11 +205,60 @@ impl PluginMatcher {
                     apps.push(build_app(&plugin.id, Some(entity.clone()), plugin, &ov));
                 }
             } else {
-                warnings.push(UnmappedWarning {
+                unmatched.push(idx);
+            }
+        }
+
+        // 3. Fallback plugins for still-unmatched entities that expose mounts.
+        //    Deterministic: lowest plugin id wins; entities without mounts stay
+        //    unmapped (nothing would be captured).
+        for idx in unmatched {
+            let entity = &entities[idx];
+            let fallback = if entity.mounts.is_empty() {
+                None
+            } else {
+                plugins
+                    .all()
+                    .into_iter()
+                    .filter(|p| {
+                        p.matchers.fallback
+                            && p.matchers
+                                .runtimes
+                                .iter()
+                                .any(|r| r == entity.runtime.as_str())
+                    })
+                    .min_by(|a, b| a.id.cmp(&b.id))
+            };
+            match fallback {
+                Some(plugin) => {
+                    let base = {
+                        let s = slugify(&entity.name);
+                        if s.is_empty() {
+                            slugify(&entity.id)
+                        } else {
+                            s
+                        }
+                    };
+                    let mut app_id = base.clone();
+                    let mut n = 2;
+                    while apps.iter().any(|a| a.app_id == app_id) {
+                        app_id = format!("{base}-{n}");
+                        n += 1;
+                    }
+                    let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
+                    let mut app = build_app(&app_id, Some(entity.clone()), plugin, &ov);
+                    app.using_fallback = true;
+                    apps.push(app);
+                }
+                None => warnings.push(UnmappedWarning {
                     runtime: entity.runtime,
                     entity: entity.name.clone(),
-                    message: "no plugin matched this entity; pin it with label backmystack.plugin=<id> or config apps.<name>.plugin".into(),
-                });
+                    message: if entity.mounts.is_empty() {
+                        "no plugin matched this entity and it has no bind mounts to capture; pin it with label backmystack.plugin=<id> or add hooks for it".into()
+                    } else {
+                        "no plugin matched this entity; pin it with label backmystack.plugin=<id> or config apps.<name>.plugin".into()
+                    },
+                }),
             }
         }
 
@@ -206,6 +287,7 @@ fn build_app(
         plugin: plugin.clone(),
         include_paths,
         exclude_paths,
+        using_fallback: false,
     }
 }
 
@@ -366,12 +448,38 @@ mod tests {
     }
 
     #[test]
-    fn unmapped_entities_are_warned() {
+    fn unmapped_entities_without_mounts_are_warned() {
         let reg = PluginRegistry::load(&[]).unwrap();
         let cfg = Config::default();
-        let (apps, warnings) = PluginMatcher::resolve(&[entity("x", "unknown/image:1")], &reg, &cfg);
+        let mut e = entity("x", "unknown/image:1");
+        e.mounts.clear();
+        let (apps, warnings) = PluginMatcher::resolve(&[e], &reg, &cfg);
         assert!(apps.is_empty());
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn fallback_plugin_resolves_unknown_container_with_mounts() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let cfg = Config::default();
+        let (apps, warnings) =
+            PluginMatcher::resolve(&[entity("my-service", "unknown/image:1")], &reg, &cfg);
+        assert!(warnings.is_empty());
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].app_id, "my-service");
+        assert_eq!(apps[0].plugin.id, "docker-generic");
+        assert!(apps[0].using_fallback);
+        assert_eq!(apps[0].include_paths, vec![PathBuf::from("/srv/app/upload")]);
+    }
+
+    #[test]
+    fn specific_plugin_wins_over_fallback() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let cfg = Config::default();
+        let (apps, _) =
+            PluginMatcher::resolve(&[entity("immich_server", "ghcr.io/immich-app/immich-server:release")], &reg, &cfg);
+        assert_eq!(apps[0].plugin.id, "immich");
+        assert!(!apps[0].using_fallback);
     }
 
     #[test]

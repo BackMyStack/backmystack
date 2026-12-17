@@ -144,6 +144,7 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
                 })),
                 "include_paths": app.include_paths,
                 "exclude_paths": app.exclude_paths,
+                "using_fallback": app.using_fallback,
                 "has_restore": app.plugin.restore.is_some(),
                 "restore_command": app.plugin.restore.as_ref().map(|r| r.command.clone()),
                 "restore_context": app.plugin.restore.as_ref().map(|r| r.context.as_str()),

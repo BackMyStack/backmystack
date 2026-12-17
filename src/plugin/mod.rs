@@ -17,6 +17,7 @@ pub const BUILTIN_PLUGINS: &[(&str, &str)] = &[
     ("nextcloud", include_str!("../../plugins/nextcloud/plugin.yaml")),
     ("jellyfin", include_str!("../../plugins/jellyfin/plugin.yaml")),
     ("paperless-ngx", include_str!("../../plugins/paperless-ngx/plugin.yaml")),
+    ("docker-generic", include_str!("../../plugins/docker-generic/plugin.yaml")),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -57,6 +58,13 @@ pub struct Matchers {
     /// AppStore flavour: casaos | umbrel | runtipi.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appstore: Option<String>,
+    /// Runtime kinds this plugin applies to: docker | podman | proxmox_lxc | proxmox_vm | host.
+    #[serde(default)]
+    pub runtimes: Vec<String>,
+    /// When true this plugin is only used as a fallback for entities that no
+    /// other plugin matched (deterministic: lowest plugin id wins).
+    #[serde(default)]
+    pub fallback: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
@@ -256,11 +264,38 @@ pub fn validate_manifest(m: &PluginManifest) -> Vec<LintIssue> {
     if m.include_paths.is_empty() {
         push(Severity::Error, "include_paths must contain at least one path (or \"*\")".into());
     }
+    for rt in &m.matchers.runtimes {
+        if !matches!(
+            rt.as_str(),
+            "docker" | "podman" | "proxmox_lxc" | "proxmox_vm" | "host"
+        ) {
+            push(
+                Severity::Error,
+                format!(
+                    "unknown runtime matcher '{rt}' (allowed: docker, podman, proxmox_lxc, proxmox_vm, host)"
+                ),
+            );
+        }
+    }
+    if m.matchers.fallback && m.matchers.runtimes.is_empty() {
+        push(
+            Severity::Error,
+            "fallback plugins must declare matchers.runtimes".into(),
+        );
+    }
+    if m.matchers.fallback {
+        push(
+            Severity::Warning,
+            "fallback plugin matches any unmatched entity of its runtimes; pin explicit apps for databases"
+                .into(),
+        );
+    }
     if m.matchers.images.is_empty()
         && m.matchers.container_names.is_empty()
         && m.matchers.host_paths.is_empty()
         && m.matchers.labels.is_empty()
         && m.matchers.appstore.is_none()
+        && m.matchers.runtimes.is_empty()
     {
         push(
             Severity::Warning,
@@ -491,11 +526,16 @@ mod tests {
             "nextcloud",
             "jellyfin",
             "paperless-ngx",
+            "docker-generic",
         ] {
             assert!(reg.get(id).is_some(), "missing builtin {id}");
         }
         for report in reg.lint_all() {
             assert!(report.ok(), "lint failures: {:?}", report);
+            // Only docker-generic carries the expected fallback warning.
+            if report.plugin.as_deref() != Some("docker-generic") {
+                assert_eq!(report.warnings(), 0, "unexpected warnings: {:?}", report);
+            }
         }
     }
 
