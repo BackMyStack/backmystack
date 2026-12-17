@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>backmystack — bms</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">bms</div>
+      <div>
+        <div class="brand-name">backmystack</div>
+        <div class="brand-sub" id="host-line">loading…</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="target-pill" id="target-pill" title="Open settings">no target</button>
+      <button class="icon-btn" id="theme-toggle" title="Toggle dark mode">🌙</button>
+      <button class="icon-btn" id="settings-btn" title="Settings">⚙</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="toast" class="toast hidden"></div>
+
+    <section class="stats" id="stats"></section>
+
+    <section id="apps-section">
+      <div class="section-head">
+        <h2>Applications <span class="count" id="apps-count"></span></h2>
+        <button id="refresh-btn">Refresh</button>
+      </div>
+      <div id="apps-list" class="apps"></div>
+    </section>
+
+    <section id="discover-section" class="two-col">
+      <div class="panel">
+        <div class="section-head">
+          <h2>Discover</h2>
+          <button id="discover-btn" class="primary">Scan runtimes</button>
+        </div>
+        <p class="hint">
+          Probes Docker/Podman sockets, Proxmox (<code>pct</code>/<code>qm</code>) and host AppStore
+          paths, then matches entities to plugin manifests. Unmapped entities can be pinned right here.
+        </p>
+        <div id="entities"></div>
+        <div id="unmapped"></div>
+      </div>
+
+      <div class="panel">
+        <div class="section-head">
+          <h2>Plugins</h2>
+          <button id="add-plugin-btn" class="primary">+ Add plugin</button>
+        </div>
+        <p class="hint">
+          Each plugin is a directory: <code id="plugins-dir">plugins/</code> →
+          <code>&lt;id&gt;/plugin.yaml</code> (the repo <code>plugins/</code> when running from source,
+          otherwise <code>~/.config/backmystack/plugins/</code>). Saved manifests reload immediately.
+        </p>
+        <div id="plugins-list"></div>
+      </div>
+    </section>
+
+    <section id="runs-section" class="panel">
+      <div class="section-head">
+        <h2>Recent runs</h2>
+        <button id="runs-refresh">Refresh</button>
+      </div>
+      <div id="runs-list" class="runs"></div>
+    </section>
+  </main>
+
+  <!-- Activity drawer -->
+  <aside id="activity" class="activity hidden">
+    <div class="activity-head">
+      <div class="row">
+        <strong id="activity-title">Activity</strong>
+        <span id="activity-status" class="badge"></span>
+        <span id="activity-run-id" class="meta"></span>
+      </div>
+      <div class="row">
+        <button id="activity-abort" class="danger" disabled>Abort</button>
+        <button id="activity-close">Close</button>
+      </div>
+    </div>
+    <pre id="activity-log" class="log"></pre>
+  </aside>
+
+  <!-- Restore modal -->
+  <div id="modal-restore" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Restore <span id="restore-app-name"></span></h3>
+        <button class="modal-close" data-close="modal-restore">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">Files are checksum-verified, copied back to their original host paths, then the
+          plugin's optional restore command and <code>post_restore</code> hooks run.</p>
+        <label for="restore-snapshot">Snapshot</label>
+        <select id="restore-snapshot"></select>
+        <div id="restore-meta" class="meta"></div>
+        <div class="actions-inline">
+          <button id="restore-preview">Preview restore</button>
+          <button id="restore-run" class="primary" disabled>Restore now</button>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="restore-confirm" />
+          I understand this overwrites files on host paths
+        </label>
+        <div id="restore-plan"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Plugin modal -->
+  <div id="modal-plugin" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3 id="plugin-modal-title">Add plugin</h3>
+        <button class="modal-close" data-close="modal-plugin">✕</button>
+      </div>
+      <div class="modal-body">
+        <label for="plugin-id">Plugin id</label>
+        <input id="plugin-id" placeholder="myapp" spellcheck="false" />
+        <label for="plugin-yaml">Manifest (<code>plugin.yaml</code>)</label>
+        <textarea id="plugin-yaml" spellcheck="false"></textarea>
+        <div class="actions-inline">
+          <button id="plugin-save" class="primary">Save to plugins/&lt;id&gt;/plugin.yaml</button>
+          <button class="modal-close" data-close="modal-plugin">Cancel</button>
+          <span id="plugin-status" class="meta"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings modal -->
+  <div id="modal-settings" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Settings <span id="config-path" class="meta"></span></h3>
+        <button class="modal-close" data-close="modal-settings">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">Global configuration (<code>config.yaml</code>): targets, default target, app path
+          overrides and manual app definitions.</p>
+        <textarea id="config-yaml" spellcheck="false"></textarea>
+        <div class="actions-inline">
+          <button id="config-save" class="primary">Save config</button>
+          <button class="modal-close" data-close="modal-settings">Cancel</button>
+          <span id="config-status" class="meta"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

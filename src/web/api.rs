@@ -1,0 +1,431 @@
+//! `/api/v1/*` handlers: thin adapters onto `ActionService` and the shared state.
+
+use crate::actions::{all_actions, ActionService};
+use crate::config::Config;
+use crate::error::BmsError;
+use crate::plugin::{
+    parse_manifest, repo_plugin_path, to_yaml, user_plugin_path, validate_manifest, Severity,
+    BUILTIN_PLUGINS,
+};
+use crate::state::RunEvent;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use bytes::Bytes;
+use futures::StreamExt;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_stream::wrappers::BroadcastStream;
+
+pub struct ApiError(pub BmsError);
+
+impl From<BmsError> for ApiError {
+    fn from(e: BmsError) -> Self {
+        ApiError(e)
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
+        ApiError(BmsError::Io(e))
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let code = self.0.exit_code();
+        let status = match &self.0 {
+            BmsError::Config(_) | BmsError::PluginInvalid(_) => StatusCode::BAD_REQUEST,
+            BmsError::Discovery(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            BmsError::SyncFailed(_) => StatusCode::BAD_GATEWAY,
+            BmsError::VerificationFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            BmsError::Aborted(_) => StatusCode::CONFLICT,
+            BmsError::PreHookFailed { .. } | BmsError::PostHookFailed { .. } => StatusCode::BAD_GATEWAY,
+            BmsError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        (
+            status,
+            Json(json!({
+                "error": self.0.to_string(),
+                "exit_code": code,
+            })),
+        )
+            .into_response()
+    }
+}
+
+type ApiResult<T> = std::result::Result<T, ApiError>;
+
+fn parse_body(body: &Bytes) -> ApiResult<Value> {
+    if body.is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_slice(body).map_err(|e| ApiError(BmsError::Config(format!("invalid JSON body: {e}"))))
+}
+
+pub async fn list_actions() -> Json<Value> {
+    Json(json!(all_actions()))
+}
+
+pub async fn execute_action(
+    State(service): State<Arc<ActionService>>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let params = parse_body(&body)?;
+    let background = matches!(
+        query.get("async").map(String::as_str),
+        Some("1") | Some("true")
+    );
+    if background {
+        let run_id = service.spawn_action(&id, params)?;
+        return Ok(Json(json!({
+            "run_id": run_id,
+            "status": "running",
+            "background": true,
+        })));
+    }
+    let value = service.execute(&id, params).await?;
+    Ok(Json(value))
+}
+
+/// Dashboard overview: resolved apps with last-backup status, discovery
+/// results, plugins, targets and recent runs.
+pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {
+    let engine = &service.engine;
+    let config = engine.config();
+    let plugins = engine.plugins();
+    let discovery = engine.discover().await?;
+
+    let default_target = config.resolve_target(None).ok().map(|(n, _)| n);
+    let targets: Vec<Value> = config
+        .targets
+        .iter()
+        .map(|(name, t)| {
+            json!({
+                "name": name,
+                "kind": t.kind,
+                "path": t.path,
+                "default": Some(name) == default_target.as_ref(),
+            })
+        })
+        .collect();
+
+    let (snapshots, snapshots_error) = match engine.list_snapshots(None).await {
+        Ok(s) => (s, None),
+        Err(e) => (Vec::new(), Some(e.to_string())),
+    };
+
+    let apps: Vec<Value> = discovery
+        .apps
+        .iter()
+        .map(|app| {
+            let last = snapshots
+                .iter()
+                .filter(|s| s.apps.iter().any(|a| a == &app.app_id))
+                .max_by(|a, b| a.timestamp.cmp(&b.timestamp));
+            json!({
+                "app_id": app.app_id,
+                "plugin": app.plugin.id,
+                "plugin_name": app.plugin.name,
+                "plugin_version": app.plugin.version,
+                "entity": app.entity.as_ref().map(|e| json!({
+                    "runtime": e.runtime,
+                    "id": e.id,
+                    "name": e.name,
+                    "image": e.image,
+                })),
+                "include_paths": app.include_paths,
+                "exclude_paths": app.exclude_paths,
+                "has_restore": app.plugin.restore.is_some(),
+                "restore_command": app.plugin.restore.as_ref().map(|r| r.command.clone()),
+                "restore_context": app.plugin.restore.as_ref().map(|r| r.context.as_str()),
+                "pre_backup": app.plugin.hooks.pre_backup.iter().map(|h| h.describe()).collect::<Vec<_>>(),
+                "post_backup": app.plugin.hooks.post_backup.iter().map(|h| h.describe()).collect::<Vec<_>>(),
+                "last_backup": last.map(|s| json!({
+                    "snapshot_id": s.id,
+                    "run_id": s.run_id,
+                    "timestamp": s.timestamp,
+                    "host_id": s.host_id,
+                    "location": s.location,
+                    "backend": s.backend,
+                })),
+            })
+        })
+        .collect();
+
+    let plugin_list: Vec<Value> = plugins
+        .all()
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "version": p.version,
+                "description": p.description,
+                "has_restore": p.restore.is_some(),
+                "source": plugins.source_of(&p.id).map(|s| s.to_string_lossy().to_string()),
+                "builtin": BUILTIN_PLUGINS.iter().any(|(n, _)| *n == p.id),
+                "repo_path": repo_plugin_path(&p.id).to_string_lossy().to_string(),
+            })
+        })
+        .collect();
+
+    let runs: Vec<Value> = service
+        .state()
+        .list_runs()
+        .into_iter()
+        .take(20)
+        .map(|r| crate::actions::run_record_brief(&r))
+        .collect();
+
+    Ok(Json(json!({
+        "host_id": discovery.host_id,
+        "default_target": default_target,
+        "targets": targets,
+        "apps": apps,
+        "unmapped": discovery.unmapped,
+        "entities": discovery.entities,
+        "plugins": plugin_list,
+        "snapshots_count": snapshots.len(),
+        "snapshots_error": snapshots_error,
+        "runs": runs,
+        "default_config_path": Config::path().to_string_lossy().to_string(),
+        "repo_plugins_dir": crate::plugin::repo_plugins_dir().to_string_lossy().to_string(),
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PinAppRequest {
+    pub app_id: String,
+    pub plugin: String,
+    #[serde(default)]
+    pub entity: Option<String>,
+    #[serde(default)]
+    pub include_paths: Option<Vec<String>>,
+}
+
+/// Pin an entity (or manual app) to a plugin in the config file.
+pub async fn pin_app(
+    State(service): State<Arc<ActionService>>,
+    Json(body): Json<PinAppRequest>,
+) -> ApiResult<Json<Value>> {
+    let app_id = body.app_id.trim().to_string();
+    if app_id.is_empty()
+        || !app_id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return Err(ApiError(BmsError::Config(
+            "app_id must be a lowercase slug (a-z, 0-9, '-', '_')".into(),
+        )));
+    }
+    if service.engine.plugins().get(&body.plugin).is_none() {
+        return Err(ApiError(BmsError::PluginInvalid(format!(
+            "unknown plugin '{}'",
+            body.plugin
+        ))));
+    }
+    let mut cfg = service.engine.config();
+    let entry = cfg.apps.entry(app_id.clone()).or_default();
+    entry.plugin = Some(body.plugin.clone());
+    if body.entity.is_some() {
+        entry.entity = body.entity.clone();
+    }
+    if let Some(paths) = body.include_paths {
+        entry.include_paths = paths.into_iter().map(std::path::PathBuf::from).collect();
+    }
+    cfg.validate()?;
+    let yaml = cfg.to_yaml()?;
+    let path = Config::path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &yaml)?;
+    service.engine.replace_config(cfg);
+    Ok(Json(json!({
+        "saved": path.to_string_lossy().to_string(),
+        "app_id": app_id,
+        "plugin": body.plugin,
+    })))
+}
+
+pub async fn list_runs(State(service): State<Arc<ActionService>>) -> Json<Value> {
+    let runs = service.state().list_runs();
+    Json(json!(runs))
+}
+
+pub async fn get_run(
+    State(service): State<Arc<ActionService>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let meta = service.state().load_meta(&id)?;
+    let events = service.state().read_events(&id);
+    Ok(Json(json!({"meta": meta, "events": events})))
+}
+
+pub async fn abort_run(
+    State(service): State<Arc<ActionService>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let (status, body) = match service.abort(&id) {
+        Ok(v) => (StatusCode::OK, v),
+        Err(e) => {
+            return Err(ApiError(e));
+        }
+    };
+    Ok(Json(json!({"status": status.as_u16(), "result": body})))
+}
+
+/// SSE stream: replay persisted events then follow the live broadcast.
+pub async fn run_events(
+    State(service): State<Arc<ActionService>>,
+    Path(id): Path<String>,
+) -> ApiResult<Sse<impl futures::Stream<Item = std::result::Result<Event, Infallible>>>> {
+    // Validate the run exists before streaming.
+    let _ = service.state().load_meta(&id)?;
+    let rx = service.state().subscribe();
+    let replay = service.state().read_events(&id);
+
+    let id_replay = id.clone();
+    let replay_stream = futures::stream::iter(
+        replay
+            .into_iter()
+            .filter(move |e| e.run_id == id_replay)
+            .map(|e| Ok::<Event, Infallible>(to_sse_event(&e))),
+    );
+
+    let id_live = id.clone();
+    let live_stream = BroadcastStream::new(rx).filter_map(move |item| {
+        let id_live = id_live.clone();
+        async move {
+            match item {
+                Ok(ev) if ev.run_id == id_live => Some(Ok(to_sse_event(&ev))),
+                _ => None,
+            }
+        }
+    });
+
+    let stream = replay_stream.chain(live_stream);
+    Ok(Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .text("keep-alive"),
+    ))
+}
+
+fn to_sse_event(ev: &RunEvent) -> Event {
+    let data = serde_json::to_string(ev).unwrap_or_else(|_| "{}".to_string());
+    Event::default().event("run-event").data(data)
+}
+
+pub async fn list_plugins(State(service): State<Arc<ActionService>>) -> Json<Value> {
+    let registry = service.engine.plugins();
+    let plugins: Vec<Value> = registry
+        .all()
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "version": p.version,
+                "has_restore": p.restore.is_some(),
+                "source": registry.source_of(&p.id).map(|s| s.to_string_lossy().to_string()),
+                "builtin": BUILTIN_PLUGINS.iter().any(|(n, _)| *n == p.id),
+            })
+        })
+        .collect();
+    Json(json!({"plugins": plugins}))
+}
+
+pub async fn get_plugin(
+    State(service): State<Arc<ActionService>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let registry = service.engine.plugins();
+    let manifest = registry
+        .get(&id)
+        .ok_or_else(|| ApiError(BmsError::PluginInvalid(format!("unknown plugin '{id}'"))))?;
+    let yaml = to_yaml(manifest)?;
+    Ok(Json(json!({
+        "id": id,
+        "yaml": yaml,
+        "source": registry.source_of(&id).map(|s| s.to_string_lossy().to_string()),
+        "path": repo_plugin_path(&id).to_string_lossy().to_string(),
+        "config_path": user_plugin_path(&id).to_string_lossy().to_string(),
+    })))
+}
+
+pub async fn put_plugin(
+    State(service): State<Arc<ActionService>>,
+    Path(id): Path<String>,
+    body: String,
+) -> ApiResult<Json<Value>> {
+    let manifest = parse_manifest(&body)?;
+    let issues = validate_manifest(&manifest);
+    let errors: Vec<String> = issues
+        .iter()
+        .filter(|i| i.severity == Severity::Error)
+        .map(|i| i.message.clone())
+        .collect();
+    if !errors.is_empty() {
+        return Err(ApiError(BmsError::PluginInvalid(errors.join("; "))));
+    }
+    if manifest.id != id {
+        return Err(ApiError(BmsError::PluginInvalid(format!(
+            "manifest id '{}' does not match path id '{id}'",
+            manifest.id
+        ))));
+    }
+    // New/edited plugins are written into the repository plugins directory as
+    // `plugins/<id>/plugin.yaml` (overridable with BACKMYSTACK_PLUGINS_DIR).
+    let path = repo_plugin_path(&id);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &body)?;
+    service.engine.reload_plugins()?;
+    let warnings: Vec<&str> = issues
+        .iter()
+        .filter(|i| i.severity == Severity::Warning)
+        .map(|i| i.message.as_str())
+        .collect();
+    Ok(Json(json!({
+        "saved": path.to_string_lossy().to_string(),
+        "warnings": warnings,
+    })))
+}
+
+pub async fn get_config(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {
+    let path = Config::path();
+    let yaml = if path.exists() {
+        std::fs::read_to_string(&path)?
+    } else {
+        service.engine.config().to_yaml()?
+    };
+    Ok(Json(json!({
+        "yaml": yaml,
+        "path": path.to_string_lossy().to_string(),
+    })))
+}
+
+pub async fn put_config(
+    State(service): State<Arc<ActionService>>,
+    body: String,
+) -> ApiResult<Json<Value>> {
+    let cfg = Config::from_yaml(&body)?;
+    let path = Config::path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &body)?;
+    service.engine.replace_config(cfg);
+    Ok(Json(json!({"saved": path.to_string_lossy().to_string()})))
+}

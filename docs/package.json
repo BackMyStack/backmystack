@@ -1,0 +1,13 @@
+{
+  "name": "backmystack-docs",
+  "private": true,
+  "scripts": {
+    "dev": "vitepress dev",
+    "build": "vitepress build",
+    "preview": "vitepress preview",
+    "export": "bms docs export --out reference/actions"
+  },
+  "devDependencies": {
+    "vitepress": "^1.6.0"
+  }
+}

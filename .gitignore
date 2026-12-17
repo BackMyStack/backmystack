@@ -1,0 +1,14 @@
+# Build output
+/target
+
+# Local planning notes
+/plans/
+
+# Docs build artifacts
+/docs/node_modules/
+/docs/.vitepress/dist/
+/docs/.vitepress/cache/
+
+# Common junk
+.DS_Store
+*.log

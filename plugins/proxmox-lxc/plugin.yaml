@@ -1,0 +1,24 @@
+api_version: v1
+id: proxmox-lxc
+name: Proxmox LXC
+version: 1.0.0
+description: Proxmox VE containers and VMs archived with vzdump.
+matchers:
+  host_paths:
+    - /var/lib/vz
+include_paths:
+  - "*"
+hooks:
+  pre_backup:
+    - kind: preset
+      name: vzdump
+      options:
+        vmid: "100"
+        mode: snapshot
+restore:
+  context: host
+  command:
+    - sh
+    - -c
+    - 'echo "proxmox-lxc: restore from $BACKMYSTACK_STAGE_DIR/dumps (use pct restore <vmid> <archive>)"'
+  note: vzdump archives land in dumps/; restore manually with pct restore or qmrestore.

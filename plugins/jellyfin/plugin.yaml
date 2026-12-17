@@ -1,0 +1,25 @@
+api_version: v1
+id: jellyfin
+name: Jellyfin
+version: 1.0.0
+description: Jellyfin configuration and metadata; caches and transcodes are excluded.
+matchers:
+  images:
+    - jellyfin/jellyfin
+    - linuxserver/jellyfin
+  container_names:
+    - jellyfin
+include_paths:
+  - /config
+exclude_paths:
+  - /config/cache
+  - /config/transcodes
+  - /config/log
+hooks: {}
+restore:
+  context: container
+  command:
+    - sh
+    - -c
+    - 'echo "jellyfin: config restored"'
+  note: Media libraries are not backed up; point Jellyfin at your existing media paths after restore.

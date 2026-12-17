@@ -1,0 +1,32 @@
+api_version: v1
+id: nextcloud
+name: Nextcloud
+version: 1.0.0
+description: Nextcloud user data, config, custom apps and database dump.
+matchers:
+  images:
+    - nextcloud
+    - linuxserver/nextcloud
+  container_names:
+    - nextcloud
+include_paths:
+  - /var/www/html/data
+  - /var/www/html/config
+  - /var/www/html/custom_apps
+exclude_paths:
+  - /var/www/html/data/*/cache
+hooks:
+  pre_backup:
+    - kind: preset
+      name: pg_dump
+      options:
+        user: postgres
+        database: nextcloud
+        dump_name: nextcloud.sql
+restore:
+  context: container
+  command:
+    - sh
+    - -c
+    - 'echo "nextcloud: files restored; rehydrate DB from $BACKMYSTACK_STAGE_DIR/dumps/nextcloud.sql"'
+  note: Enable maintenance mode (occ maintenance:mode --on) around restores; DB is replayed from dumps/.

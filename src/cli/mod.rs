@@ -1,0 +1,502 @@
+//! CLI definitions (clap) mapped thinly onto `ActionService`.
+
+use crate::actions::{all_actions, ActionService};
+use crate::config::Config;
+use crate::engine::Engine;
+use crate::error::{BmsError, Result};
+use crate::state::StateStore;
+use clap::{Args, Parser, Subcommand};
+use serde_json::{json, Value};
+use std::io::IsTerminal;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "backmystack",
+    bin_name = "bms",
+    version,
+    about = "backmystack (bms): plugin-driven backups for Docker, Podman, Proxmox and AppStore OSes"
+)]
+pub struct Cli {
+    /// Emit machine-readable JSON instead of human summaries.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Suppress streaming log output.
+    #[arg(long, global = true)]
+    pub quiet: bool,
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    /// Run a backup (all resolved apps, or the named apps).
+    Backup(BackupArgs),
+    /// Restore an app from a snapshot.
+    Restore(RestoreArgs),
+    /// Scan runtimes/host paths and resolve apps against plugins.
+    Discover,
+    /// Plugin management (list, lint).
+    Plugin {
+        #[command(subcommand)]
+        cmd: PluginCmd,
+    },
+    /// Snapshot listing.
+    Snapshots {
+        #[command(subcommand)]
+        cmd: SnapshotsCmd,
+    },
+    /// Abort an active run.
+    Abort {
+        /// Run id (ULID) to cancel.
+        run_id: String,
+    },
+    /// Documentation helpers.
+    Docs {
+        #[command(subcommand)]
+        cmd: DocsCmd,
+    },
+    /// Serve the single-page web view (a full peer to the CLI).
+    Serve(ServeArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct BackupArgs {
+    /// Apps to back up (defaults to all resolved apps).
+    pub apps: Vec<String>,
+    /// Target name from config (defaults to default_target / the only target).
+    #[arg(long)]
+    pub target: Option<String>,
+    /// Preview apps, hooks, paths and target without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct RestoreArgs {
+    /// App id to restore.
+    pub app: String,
+    /// Snapshot id / run id (defaults to the latest snapshot).
+    #[arg(long)]
+    pub snapshot: Option<String>,
+    /// Target name from config.
+    #[arg(long)]
+    pub target: Option<String>,
+    /// Confirm destructive overwrites (skip the interactive prompt).
+    #[arg(long)]
+    pub yes: bool,
+    /// Preview files, hooks and restore command without touching host paths.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Skip checksum verification of the snapshot.
+    #[arg(long)]
+    pub skip_verify: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PluginCmd {
+    /// List loaded plugins.
+    List,
+    /// Lint a plugin manifest file, or all loaded plugins.
+    Lint {
+        /// Path to a plugin.yaml (optional).
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SnapshotsCmd {
+    /// List snapshots on the target.
+    List {
+        #[arg(long)]
+        target: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DocsCmd {
+    /// Export VitePress action reference pages.
+    Export {
+        #[arg(long, default_value = "docs/reference/actions")]
+        out: PathBuf,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct ServeArgs {
+    /// Bind address.
+    #[arg(long, default_value = "127.0.0.1")]
+    pub bind: String,
+    /// TCP port.
+    #[arg(long, default_value_t = 8787)]
+    pub port: u16,
+}
+
+/// Build the shared service from the environment config + state dirs.
+pub fn build_service() -> Result<ActionService> {
+    let config = Config::load()?;
+    let state = StateStore::default_store();
+    let engine = Arc::new(Engine::new(config, state)?);
+    Ok(ActionService::new(engine))
+}
+
+pub async fn run() -> ExitCode {
+    let cli = Cli::parse();
+    init_tracing();
+
+    let service = match build_service() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(e.exit_code());
+        }
+    };
+
+    if let Commands::Serve(args) = &cli.command {
+        return match crate::web::serve(service, &args.bind, args.port).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(e.exit_code())
+            }
+        };
+    }
+
+    let (action_id, params) = match command_to_action(&cli.command) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(e.exit_code());
+        }
+    };
+
+    let print_json = cli.json;
+    let stream_logs = !cli.json && !cli.quiet;
+
+    let printer = if stream_logs {
+        let mut rx = service.state().subscribe();
+        Some(tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => eprintln!("[{:<5}] {:<8} {}", ev.level, ev.kind, ev.message),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
+    let result = service.execute(action_id, params).await;
+
+    if let Some(handle) = printer {
+        handle.abort();
+    }
+
+    match result {
+        Ok(value) => {
+            if print_json {
+                println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+            } else {
+                print_human(action_id, &value);
+            }
+            let special = value
+                .get("errors")
+                .and_then(|e| e.as_u64())
+                .filter(|n| *n > 0)
+                .map(|_| 2u8)
+                .unwrap_or(0);
+            ExitCode::from(special)
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(e.exit_code())
+        }
+    }
+}
+
+fn command_to_action(cmd: &Commands) -> Result<(&'static str, Value)> {
+    match cmd {
+        Commands::Backup(args) => Ok((
+            "backup.run",
+            json!({
+                "apps": args.apps,
+                "target": args.target,
+                "dry_run": args.dry_run,
+            }),
+        )),
+        Commands::Restore(args) => {
+            let mut yes = args.yes;
+            if !yes && !args.dry_run {
+                if std::io::stdin().is_terminal() {
+                    eprintln!(
+                        "Restore '{}' will overwrite host paths from snapshot {}. Continue? [y/N] ",
+                        args.app,
+                        args.snapshot.as_deref().unwrap_or("latest")
+                    );
+                    let mut answer = String::new();
+                    std::io::stdin()
+                        .read_line(&mut answer)
+                        .map_err(BmsError::Io)?;
+                    yes = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+                    if !yes {
+                        return Err(BmsError::Aborted("restore cancelled by user".into()));
+                    }
+                }
+            }
+            Ok((
+                "restore.app",
+                json!({
+                    "app": args.app,
+                    "snapshot": args.snapshot,
+                    "target": args.target,
+                    "yes": yes,
+                    "dry_run": args.dry_run,
+                    "skip_verify": args.skip_verify,
+                }),
+            ))
+        }
+        Commands::Discover => Ok(("discover.scan", json!({}))),
+        Commands::Plugin { cmd } => match cmd {
+            PluginCmd::List => Ok(("plugin.list", json!({}))),
+            PluginCmd::Lint { path } => Ok((
+                "plugin.lint",
+                json!({ "path": path.as_ref().map(|p| p.to_string_lossy().to_string()) }),
+            )),
+        },
+        Commands::Snapshots { cmd } => match cmd {
+            SnapshotsCmd::List { target } => {
+                Ok(("snapshots.list", json!({"target": target})))
+            }
+        },
+        Commands::Abort { run_id } => Ok(("run.abort", json!({"run_id": run_id}))),
+        Commands::Docs { cmd } => match cmd {
+            DocsCmd::Export { out } => Ok((
+                "docs.export",
+                json!({"out": out.to_string_lossy().to_string()}),
+            )),
+        },
+        Commands::Serve(_) => Err(BmsError::Config("serve is not an action".into())),
+    }
+}
+
+fn print_human(action_id: &str, value: &Value) {
+    match action_id {
+        "backup.run" => {
+            if value.get("snapshot_path").is_some() && value.get("snapshot").is_none() {
+                // Dry-run plan.
+                println!(
+                    "Dry-run plan (target: {} [{}])",
+                    value["target"].as_str().unwrap_or("?"),
+                    value["target_kind"].as_str().unwrap_or("?")
+                );
+                println!("  host: {}", value["host_id"].as_str().unwrap_or("?"));
+                println!(
+                    "  snapshot: {} -> {}",
+                    value["snapshot_id"].as_str().unwrap_or("?"),
+                    value["snapshot_path"].as_str().unwrap_or("?")
+                );
+                for app in value["apps"].as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "  app {} (plugin {})",
+                        app["app_id"].as_str().unwrap_or("?"),
+                        app["plugin"].as_str().unwrap_or("?")
+                    );
+                    for p in app["include_paths"].as_array().cloned().unwrap_or_default() {
+                        println!("    include: {}", p.as_str().unwrap_or(""));
+                    }
+                    for p in app["exclude_paths"].as_array().cloned().unwrap_or_default() {
+                        println!("    exclude: {}", p.as_str().unwrap_or(""));
+                    }
+                    for h in app["pre_backup"].as_array().cloned().unwrap_or_default() {
+                        println!("    pre_backup: {}", h.as_str().unwrap_or(""));
+                    }
+                    for h in app["post_backup"].as_array().cloned().unwrap_or_default() {
+                        println!("    post_backup: {}", h.as_str().unwrap_or(""));
+                    }
+                }
+                print_unmapped(value);
+            } else {
+                println!(
+                    "Backup complete: snapshot {} ({})",
+                    value["snapshot"]["snapshot_id"].as_str().unwrap_or("?"),
+                    value["snapshot"]["backend"].as_str().unwrap_or("?")
+                );
+                println!(
+                    "  location: {}",
+                    value["snapshot"]["location"].as_str().unwrap_or("?")
+                );
+                println!(
+                    "  files: {} ({} bytes)",
+                    value["snapshot"]["files"], value["snapshot"]["bytes"]
+                );
+                print_unmapped(value);
+            }
+        }
+        "restore.app" => {
+            if value.get("files").is_some() && value.get("files_restored").is_none() {
+                println!(
+                    "Restore dry-run: app '{}' from snapshot {} (target {})",
+                    value["app"].as_str().unwrap_or("?"),
+                    value["snapshot"]["id"].as_str().unwrap_or("?"),
+                    value["target"].as_str().unwrap_or("?")
+                );
+                println!(
+                    "  checksums verified: {} file(s)",
+                    value["verified_files"]
+                );
+                for f in value["files"].as_array().cloned().unwrap_or_default() {
+                    println!(
+                        "  {} {} -> {}",
+                        f["action"].as_str().unwrap_or("?"),
+                        f["source"].as_str().unwrap_or("?"),
+                        f["destination"].as_str().unwrap_or("?")
+                    );
+                }
+                for h in value["pre_restore"].as_array().cloned().unwrap_or_default() {
+                    println!("  pre_restore: {}", h.as_str().unwrap_or(""));
+                }
+                if let Some(cmd) = value.get("restore_command").and_then(|c| c.as_array()) {
+                    let parts: Vec<String> = cmd
+                        .iter()
+                        .map(|c| c.as_str().unwrap_or("").to_string())
+                        .collect();
+                    println!(
+                        "  restore command ({}): {}",
+                        value["restore_command_context"].as_str().unwrap_or("?"),
+                        parts.join(" ")
+                    );
+                }
+                for h in value["post_restore"].as_array().cloned().unwrap_or_default() {
+                    println!("  post_restore: {}", h.as_str().unwrap_or(""));
+                }
+            } else {
+                println!(
+                    "Restore complete: app '{}' from snapshot {}",
+                    value["app"].as_str().unwrap_or("?"),
+                    value["snapshot"]["id"].as_str().unwrap_or("?")
+                );
+                println!(
+                    "  files restored: {} ({} bytes); verified {} file(s); plugin restore command ran: {}",
+                    value["files_restored"],
+                    value["bytes_restored"],
+                    value["verified_files"],
+                    value["restore_command_ran"]
+                );
+            }
+        }
+        "discover.scan" => {
+            println!("Host: {}", value["host_id"].as_str().unwrap_or("?"));
+            println!("Discovered entities: {}", value["entities"].as_array().map(|a| a.len()).unwrap_or(0));
+            for app in value["apps"].as_array().cloned().unwrap_or_default() {
+                println!(
+                    "  app {} (plugin {})",
+                    app["app_id"].as_str().unwrap_or("?"),
+                    app["plugin"]["id"].as_str().unwrap_or("?")
+                );
+                for p in app["include_paths"].as_array().cloned().unwrap_or_default() {
+                    println!("    include: {}", p.as_str().unwrap_or(""));
+                }
+                for p in app["exclude_paths"].as_array().cloned().unwrap_or_default() {
+                    println!("    exclude: {}", p.as_str().unwrap_or(""));
+                }
+            }
+            print_unmapped(value);
+        }
+        "plugin.lint" => {
+            for report in value["reports"].as_array().cloned().unwrap_or_default() {
+                let name = report["plugin"].as_str().unwrap_or("<unknown>");
+                let issues = report["issues"].as_array().cloned().unwrap_or_default();
+                if issues.is_empty() {
+                    println!("ok   {name}");
+                }
+                for issue in issues {
+                    println!(
+                        "{:<5} {}: {}",
+                        issue["severity"].as_str().unwrap_or("?"),
+                        name,
+                        issue["message"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            println!(
+                "{} error(s), {} warning(s)",
+                value["errors"], value["warnings"]
+            );
+        }
+        "plugin.list" => {
+            for p in value["plugins"].as_array().cloned().unwrap_or_default() {
+                println!(
+                    "{:<14} {:<12} v{:<8} restore={}  {}",
+                    p["id"].as_str().unwrap_or("?"),
+                    p["name"].as_str().unwrap_or("?"),
+                    p["version"].as_str().unwrap_or("-"),
+                    p["has_restore"].as_bool().unwrap_or(false),
+                    p["source"].as_str().unwrap_or("built-in")
+                );
+            }
+        }
+        "snapshots.list" => {
+            let snaps = value["snapshots"].as_array().cloned().unwrap_or_default();
+            if snaps.is_empty() {
+                println!("No snapshots on target '{}'", value["target"].as_str().unwrap_or("?"));
+            }
+            for s in snaps {
+                println!(
+                    "{}  [{}]  host={}  apps=[{}]  {}",
+                    s["id"].as_str().unwrap_or("?"),
+                    s["backend"].as_str().unwrap_or("?"),
+                    s["host_id"].as_str().unwrap_or("?"),
+                    s["apps"]
+                        .as_array()
+                        .map(|a| a
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(","))
+                        .unwrap_or_default(),
+                    s["location"].as_str().unwrap_or("")
+                );
+            }
+        }
+        "run.abort" => {
+            println!("Aborted run {}", value["run_id"].as_str().unwrap_or("?"));
+        }
+        "docs.export" => {
+            println!(
+                "Exported {} file(s) to {}",
+                value["files"].as_array().map(|a| a.len()).unwrap_or(0),
+                value["out"].as_str().unwrap_or("?")
+            );
+        }
+        _ => println!("{}", serde_json::to_string_pretty(value).unwrap_or_default()),
+    }
+}
+
+fn print_unmapped(value: &Value) {
+    for w in value["unmapped"].as_array().cloned().unwrap_or_default() {
+        println!(
+            "  warning: unmapped {} '{}': {}",
+            w["runtime"].as_str().unwrap_or("?"),
+            w["entity"].as_str().unwrap_or("?"),
+            w["message"].as_str().unwrap_or("")
+        );
+    }
+}
+
+/// List the action registry (used by `--help`-like introspection and tests).
+pub fn action_ids() -> Vec<&'static str> {
+    all_actions().iter().map(|a| a.id).collect()
+}
+
+fn init_tracing() {
+    let filter = std::env::var("BACKMYSTACK_LOG").unwrap_or_else(|_| "warn".to_string());
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_writer(std::io::stderr)
+        .with_target(false)
+        .try_init();
+}

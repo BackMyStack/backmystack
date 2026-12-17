@@ -1,0 +1,40 @@
+api_version: v1
+id: immich
+name: Immich
+version: 1.0.0
+description: Immich photo library, with regenerable thumbs/encoded video excluded.
+matchers:
+  images:
+    - ghcr.io/immich-app/immich-server
+    - ghcr.io/imagegenius/immich
+  container_names:
+    - immich_server
+    - immich
+include_paths:
+  - /usr/src/app/upload
+  - /var/lib/immich
+exclude_paths:
+  - /usr/src/app/upload/thumbs
+  - /usr/src/app/upload/encoded-video
+hooks:
+  pre_backup:
+    - kind: preset
+      name: pg_dump
+      options:
+        user: postgres
+        database: immich
+        dump_name: immich.sql
+  post_restore:
+    - kind: exec
+      context: container
+      argv:
+        - sh
+        - -c
+        - 'echo "immich: files restored; trigger a library re-scan if thumbnails are missing"'
+restore:
+  context: container
+  command:
+    - sh
+    - -c
+    - 'echo "immich: upload directory restored"'
+  note: Optional restore command; media files are restored from data/ before this runs.

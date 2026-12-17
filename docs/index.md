@@ -1,0 +1,105 @@
+---
+layout: home
+title: backmystack
+hero:
+  name: backmystack
+  text: One backup tool for your self-hosted stack
+  tagline: Plugin-driven backups and restores for Immich, Proxmox, Nextcloud, Jellyfin etc
+---
+
+# backmystack (`bms`)
+
+`backmystack` is a single-binary backup tool. The CLI shorthand is **`bms`**.
+
+## Install / build
+
+```sh
+cargo build --release
+# binaries: target/release/backmystack and target/release/bms
+```
+
+## Quick start
+
+```sh
+# 1. Configure a target and optional app overrides
+bms discover --json
+# 2. Preview what would be captured (no writes)
+bms backup --dry-run
+# 3. Run a backup
+bms backup
+# 4. List snapshots
+bms snapshots list
+# 5. Preview and run a restore (verified against checksums.sha256)
+bms restore <app> --dry-run
+bms restore <app> --yes
+# 6. Plugins
+bms plugin list
+bms plugin lint
+# 7. Web view (full peer to the CLI)
+bms serve --port 8787
+```
+
+## Configuration (`~/.config/backmystack/config.yaml`)
+
+```yaml
+host_id: nas
+targets:
+  local:
+    kind: rsync          # restic | rclone | rsync
+    path: /srv/backups
+default_target: local
+apps:
+  demo:
+    plugin: demo          # pin a plugin
+    entity: demo_container
+    include_paths: [/srv/demo]   # manual overrides are supreme
+    exclude_paths: [/srv/demo/cache]
+plugin_dirs: []
+docker_socket: /var/run/docker.sock
+env: {}
+```
+
+Target layout (plain, browsable, restorable without backmystack):
+
+```text
+<target-root>/<host-id>/<YYYY-MM-DDTHH-MM-SSZ>_<ulid>/
+  manifest.json
+  checksums.sha256
+  apps/<app-id>/
+    data/      # include_paths mirrored under their absolute path
+    dumps/     # pre_backup hook outputs (pg_dump, mysqldump, vzdump)
+```
+
+## Plugins
+
+Built-in manifests live under `plugins/<app-id>/plugin.yaml` and are embedded in the
+binary; user manifests in `~/.config/backmystack/plugins/<app-id>/plugin.yaml`
+override them.
+
+Each plugin declares matchers, `include_paths` / `exclude_paths`, the four hook
+phases (`pre_backup`, `post_backup`, `pre_restore`, `post_restore`) and may
+optionally supply a `restore` command that `bms restore <app>` runs:
+
+```yaml
+restore:
+  context: container     # container | host
+  command: [sh, -c, "pg_restore ..."]
+  note: optional app-aware restore entrypoint
+```
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | IO error |
+| 2 | config or plugin validation error |
+| 3 | discovery error |
+| 4 | pre-hook failed (run aborted before sync) |
+| 5 | sync failed |
+| 6 | post-hook failed (snapshot preserved) |
+| 7 | checksum verification failed |
+| 130 | run aborted |
+
+See the generated [Action Reference](/reference/actions/) for every action's CLI
+invocation, web endpoint, hook phases, exit codes and sample dry-run output.

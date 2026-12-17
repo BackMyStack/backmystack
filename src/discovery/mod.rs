@@ -1,0 +1,403 @@
+//! Deterministic auto-discovery: probes runtimes and host paths, then resolves them
+//! against loaded plugin manifests.
+
+pub mod docker;
+pub mod host;
+pub mod proxmox;
+
+pub use docker::DockerDiscoverer;
+pub use host::HostDiscoverer;
+pub use proxmox::ProxmoxDiscoverer;
+
+use crate::config::Config;
+use crate::error::Result;
+use crate::plugin::{PluginManifest, PluginRegistry};
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeKind {
+    Docker,
+    Podman,
+    ProxmoxLxc,
+    ProxmoxVm,
+    Host,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MountPoint {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveredEntity {
+    pub runtime: RuntimeKind,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub mounts: Vec<MountPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnmappedWarning {
+    pub runtime: RuntimeKind,
+    pub entity: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolvedApp {
+    pub app_id: String,
+    pub entity: Option<DiscoveredEntity>,
+    pub plugin: PluginManifest,
+    pub include_paths: Vec<PathBuf>,
+    pub exclude_paths: Vec<PathBuf>,
+}
+
+#[async_trait]
+pub trait Discoverer: Send + Sync {
+    fn name(&self) -> &'static str;
+    async fn discover(&self) -> Result<Vec<DiscoveredEntity>>;
+}
+
+/// Run all discoverers, tolerating absent runtimes (each discoverer returns an
+/// empty list when its runtime is not present on this host).
+pub async fn discover_all(discoverers: &[Box<dyn Discoverer>]) -> Result<Vec<DiscoveredEntity>> {
+    let mut entities = Vec::new();
+    for d in discoverers {
+        match d.discover().await {
+            Ok(mut found) => entities.append(&mut found),
+            Err(e) => return Err(e),
+        }
+    }
+    entities.sort_by(|a, b| (a.runtime, &a.name).cmp(&(b.runtime, &b.name)));
+    Ok(entities)
+}
+
+/// Deterministic plugin matcher.
+///
+/// Resolution order per entity:
+/// 1. explicit `backmystack.plugin` label pin (or config entity pin)
+/// 2. exact/prefix image matcher
+/// 3. container/entity name matcher
+/// 4. host-path matcher (AppStore / Proxmox / bind mounts)
+///
+/// Additionally, `config.apps` entries that declare a plugin without an entity
+/// produce standalone apps backed purely by manual paths.
+pub struct PluginMatcher;
+
+impl PluginMatcher {
+    pub fn resolve(
+        entities: &[DiscoveredEntity],
+        plugins: &PluginRegistry,
+        config: &Config,
+    ) -> (Vec<ResolvedApp>, Vec<UnmappedWarning>) {
+        let mut apps: Vec<ResolvedApp> = Vec::new();
+        let mut warnings: Vec<UnmappedWarning> = Vec::new();
+        let mut used_entities: Vec<usize> = Vec::new();
+
+        // 1. Explicit config pins with an entity target.
+        for (app_id, ov) in &config.apps {
+            let Some(plugin_id) = &ov.plugin else { continue };
+            let Some(plugin) = plugins.get(plugin_id) else { continue };
+            match &ov.entity {
+                Some(entity_name) => {
+                    if let Some((idx, entity)) = entities.iter().enumerate().find(|(i, e)| {
+                        !used_entities.contains(i)
+                            && (e.name == *entity_name || e.id == *entity_name)
+                    }) {
+                        used_entities.push(idx);
+                        apps.push(build_app(app_id, Some(entity.clone()), plugin, ov));
+                    } else {
+                        warnings.push(UnmappedWarning {
+                            runtime: RuntimeKind::Host,
+                            entity: entity_name.clone(),
+                            message: format!(
+                                "config app '{app_id}' pins entity '{entity_name}' which was not discovered"
+                            ),
+                        });
+                    }
+                }
+                None => {
+                    // Standalone manual app (host paths only).
+                    apps.push(build_app(app_id, None, plugin, ov));
+                }
+            }
+        }
+
+        // 2. Auto-match remaining entities.
+        for (idx, entity) in entities.iter().enumerate() {
+            if used_entities.contains(&idx) {
+                continue;
+            }
+            if let Some(pin) = entity.labels.get("backmystack.plugin") {
+                if let Some(plugin) = plugins.get(pin) {
+                    let app_id = config
+                        .apps
+                        .iter()
+                        .find(|(_, ov)| ov.plugin.as_deref() == Some(pin.as_str()) && ov.entity.is_none())
+                        .map(|(k, _)| k.clone())
+                        .unwrap_or_else(|| plugin.id.clone());
+                    let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
+                    apps.push(build_app(&app_id, Some(entity.clone()), plugin, &ov));
+                    continue;
+                }
+                warnings.push(UnmappedWarning {
+                    runtime: entity.runtime,
+                    entity: entity.name.clone(),
+                    message: format!(
+                        "label backmystack.plugin='{pin}' refers to an unknown plugin"
+                    ),
+                });
+                continue;
+            }
+            if let Some(plugin) = match_entity(entity, plugins) {
+                // Attach to a standalone manual app for the same plugin if present.
+                if let Some(idx) = apps
+                    .iter()
+                    .position(|a| a.entity.is_none() && a.plugin.id == plugin.id)
+                {
+                    let app_id = apps[idx].app_id.clone();
+                    let ov_for = config.apps.get(&app_id).cloned().unwrap_or_default();
+                    apps[idx] = build_app(&app_id, Some(entity.clone()), plugin, &ov_for);
+                } else {
+                    let ov = config.apps.get(&plugin.id).cloned().unwrap_or_default();
+                    apps.push(build_app(&plugin.id, Some(entity.clone()), plugin, &ov));
+                }
+            } else {
+                warnings.push(UnmappedWarning {
+                    runtime: entity.runtime,
+                    entity: entity.name.clone(),
+                    message: "no plugin matched this entity; pin it with label backmystack.plugin=<id> or config apps.<name>.plugin".into(),
+                });
+            }
+        }
+
+        apps.sort_by(|a, b| a.app_id.cmp(&b.app_id));
+        (apps, warnings)
+    }
+}
+
+fn build_app(
+    app_id: &str,
+    entity: Option<DiscoveredEntity>,
+    plugin: &PluginManifest,
+    ov: &crate::config::AppOverride,
+) -> ResolvedApp {
+    let include_paths = if !ov.include_paths.is_empty() {
+        // Manual include paths are supreme: used verbatim.
+        ov.include_paths.clone()
+    } else {
+        resolve_include_paths(entity.as_ref(), plugin)
+    };
+    let mut exclude_paths = plugin.exclude_paths.clone();
+    exclude_paths.extend(ov.exclude_paths.iter().cloned());
+    ResolvedApp {
+        app_id: app_id.to_string(),
+        entity,
+        plugin: plugin.clone(),
+        include_paths,
+        exclude_paths,
+    }
+}
+
+/// Resolve plugin include paths against the entity's mounts.
+fn resolve_include_paths(entity: Option<&DiscoveredEntity>, plugin: &PluginManifest) -> Vec<PathBuf> {
+    let wildcard = plugin
+        .include_paths
+        .iter()
+        .any(|p| p.to_string_lossy() == "*");
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+
+    if let Some(entity) = entity {
+        for mount in &entity.mounts {
+            if wildcard {
+                push(mount.source.clone());
+                continue;
+            }
+            for inc in &plugin.include_paths {
+                let dest = mount.destination.to_string_lossy();
+                let inc_s = inc.to_string_lossy();
+                if dest == inc_s || inc_s.starts_with(&format!("{dest}/")) || dest.starts_with(&format!("{inc_s}/")) {
+                    push(mount.source.clone());
+                }
+            }
+        }
+    }
+    // Literal host paths that already exist are included when nothing was resolved
+    // from mounts (e.g. native packages / AppStore host entities).
+    for inc in &plugin.include_paths {
+        if inc.to_string_lossy() == "*" {
+            continue;
+        }
+        if inc.is_absolute() && inc.exists() {
+            push(inc.clone());
+        }
+    }
+    out
+}
+
+fn match_entity<'a>(
+    entity: &DiscoveredEntity,
+    plugins: &'a PluginRegistry,
+) -> Option<&'a PluginManifest> {
+    // Image matcher.
+    if let Some(image) = &entity.image {
+        let image_no_tag = strip_tag(image);
+        for plugin in plugins.all() {
+            for pattern in &plugin.matchers.images {
+                if image == pattern || image_no_tag == strip_tag(pattern) {
+                    return Some(plugin);
+                }
+            }
+        }
+    }
+    // Container / entity name matcher.
+    for plugin in plugins.all() {
+        if plugin
+            .matchers
+            .container_names
+            .iter()
+            .any(|n| n == &entity.name || n == &entity.id)
+        {
+            return Some(plugin);
+        }
+    }
+    // Label matcher.
+    for plugin in plugins.all() {
+        if plugin.matchers.labels.is_empty() {
+            continue;
+        }
+        if plugin
+            .matchers
+            .labels
+            .iter()
+            .all(|(k, v)| entity.labels.get(k) == Some(v))
+        {
+            return Some(plugin);
+        }
+    }
+    // Host-path matcher.
+    for plugin in plugins.all() {
+        for hp in &plugin.matchers.host_paths {
+            let matched = entity.mounts.iter().any(|m| path_matches(&m.source, hp))
+                || entity.mounts.iter().any(|m| path_matches(hp, &m.source));
+            if matched {
+                return Some(plugin);
+            }
+        }
+    }
+    // AppStore flavour matcher.
+    if let Some(store) = entity.labels.get("backmystack.appstore") {
+        for plugin in plugins.all() {
+            if plugin.matchers.appstore.as_deref() == Some(store.as_str()) {
+                return Some(plugin);
+            }
+        }
+    }
+    None
+}
+
+fn strip_tag(image: &str) -> &str {
+    let no_digest = image.split('@').next().unwrap_or(image);
+    // Only strip a tag if the colon appears after the last slash (not a registry port).
+    match no_digest.rfind(':') {
+        Some(pos) if pos > no_digest.rfind('/').unwrap_or(0) => &no_digest[..pos],
+        _ => no_digest,
+    }
+}
+
+fn path_matches(path: &Path, prefix: &Path) -> bool {
+    path == prefix || path.starts_with(prefix) || prefix.starts_with(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugin::PluginRegistry;
+
+    fn entity(name: &str, image: &str) -> DiscoveredEntity {
+        DiscoveredEntity {
+            runtime: RuntimeKind::Docker,
+            id: format!("id-{name}"),
+            name: name.into(),
+            image: Some(image.into()),
+            labels: BTreeMap::new(),
+            mounts: vec![MountPoint {
+                source: PathBuf::from("/srv/app/upload"),
+                destination: PathBuf::from("/usr/src/app/upload"),
+            }],
+        }
+    }
+
+    #[test]
+    fn matches_by_image_and_resolves_mount() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let cfg = Config::default();
+        let (apps, warnings) =
+            PluginMatcher::resolve(&[entity("immich_server", "ghcr.io/immich-app/immich-server:release")], &reg, &cfg);
+        assert!(warnings.is_empty());
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].app_id, "immich");
+        assert_eq!(apps[0].include_paths, vec![PathBuf::from("/srv/app/upload")]);
+    }
+
+    #[test]
+    fn label_pin_wins() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let cfg = Config::default();
+        let mut e = entity("weird", "unknown/image:1");
+        e.labels.insert("backmystack.plugin".into(), "postgres".into());
+        let (apps, _) = PluginMatcher::resolve(&[e], &reg, &cfg);
+        assert_eq!(apps[0].app_id, "postgres");
+    }
+
+    #[test]
+    fn unmapped_entities_are_warned() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let cfg = Config::default();
+        let (apps, warnings) = PluginMatcher::resolve(&[entity("x", "unknown/image:1")], &reg, &cfg);
+        assert!(apps.is_empty());
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn manual_override_is_supreme() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let mut cfg = Config::default();
+        cfg.apps.insert(
+            "postgres".into(),
+            crate::config::AppOverride {
+                plugin: Some("postgres".into()),
+                entity: None,
+                include_paths: vec![PathBuf::from("/custom/pg")],
+                exclude_paths: vec![PathBuf::from("/custom/pg/junk")],
+            },
+        );
+        let (apps, _) =
+            PluginMatcher::resolve(&[entity("postgres", "postgres:16")], &reg, &cfg);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].include_paths, vec![PathBuf::from("/custom/pg")]);
+        assert!(apps[0].exclude_paths.contains(&PathBuf::from("/custom/pg/junk")));
+    }
+
+    #[test]
+    fn strips_tags_but_not_ports() {
+        assert_eq!(strip_tag("postgres:16"), "postgres");
+        assert_eq!(strip_tag("registry:5000/app:1"), "registry:5000/app");
+        assert_eq!(strip_tag("registry:5000/app"), "registry:5000/app");
+    }
+}

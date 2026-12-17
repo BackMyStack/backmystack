@@ -1,0 +1,39 @@
+api_version: v1
+id: postgres
+name: PostgreSQL
+version: 1.0.0
+description: PostgreSQL databases backed up with pg_dump and restored via psql.
+matchers:
+  images:
+    - postgres
+    - postgresql
+    - postgis
+    - timescale/timescaledb
+  container_names:
+    - postgres
+    - postgresql
+include_paths:
+  - /var/lib/postgresql
+exclude_paths:
+  - /var/lib/postgresql/data/pg_wal
+hooks:
+  pre_backup:
+    - kind: preset
+      name: pg_dump
+      options:
+        user: postgres
+        database: postgres
+  post_restore:
+    - kind: exec
+      context: container
+      argv:
+        - sh
+        - -c
+        - 'psql -U postgres -d postgres -f "$BACKMYSTACK_STAGE_DIR/dumps/pg_dump.sql"'
+restore:
+  context: container
+  command:
+    - sh
+    - -c
+    - 'echo "postgres: database rehydrated via post_restore hook"'
+  note: Dumps are replayed by the post_restore hook; this optional command verifies connectivity.

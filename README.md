@@ -1,0 +1,134 @@
+# backmystack (`bms`)
+
+Unified, plugin-driven backup CLI and web view for Plain Docker, AppStore OSes
+(CasaOS, Umbrel, Runtipi), Self-PaaS (Coolify, Dokploy) and Proxmox (VMs + LXCs).
+
+Single Rust binary exposing `backmystack` and the CLI shorthand **`bms`** (same
+entrypoint). Zero runtime dependencies beyond the host tools it orchestrates
+(`rsync`, `rclone`, `restic`, Docker/Podman socket, `pct`/`qm`, `vzdump`).
+
+## Build & test
+
+```sh
+cargo build --release    # target/release/bms and target/release/backmystack
+cargo test               # unit + CLI integration tests
+```
+
+## CLI
+
+```sh
+bms backup [app...] [--target <name>] [--dry-run] [--json]
+bms restore <app> [--snapshot <id>] [--target <name>] [--yes] [--dry-run] [--skip-verify]
+bms discover [--json]
+bms plugin list
+bms plugin lint [path]
+bms snapshots list [--target <name>]
+bms abort <run-id>
+bms docs export --out docs/reference/actions
+bms serve [--bind 127.0.0.1] [--port 8787]
+```
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | IO error |
+| 2 | config or plugin validation error |
+| 3 | discovery error |
+| 4 | pre-hook failed (run aborted before any bytes sync) |
+| 5 | sync failed |
+| 6 | post-hook failed (snapshot preserved) |
+| 7 | checksum verification failed |
+| 130 | run aborted |
+
+## Config (`~/.config/backmystack/config.yaml`)
+
+```yaml
+host_id: nas
+targets:
+  nas:
+    kind: rsync            # rsync | rclone | restic
+    path: /srv/backups
+  cloud:
+    kind: restic
+    path: rclone:remote:backups/bms
+    options:
+      password_env: RESTIC_PASSWORD
+default_target: nas
+apps:
+  immich:
+    plugin: immich
+    entity: immich_server
+    include_paths: [/srv/immich/upload]   # manual overrides are supreme
+    exclude_paths: [/srv/immich/upload/thumbs]
+plugin_dirs: []
+docker_socket: /var/run/docker.sock
+env: {}
+```
+
+Environment overrides (useful for tests/containers):
+`BACKMYSTACK_CONFIG_DIR`, `BACKMYSTACK_STATE_DIR`, `BACKMYSTACK_DOCKER_SOCKET`,
+`BACKMYSTACK_LOG`.
+
+## Snapshots
+
+Plain, browsable layout, restorable without backmystack:
+
+```text
+<target-root>/<host-id>/<YYYY-MM-DDTHH-MM-SSZ>_<ulid>/
+  manifest.json          # host, timestamp, apps, plugin versions, hooks
+  checksums.sha256       # SHA-256 of every file under apps/
+  apps/<app-id>/
+    data/                # include_paths mirrored under their absolute path
+    dumps/               # pre_backup hook outputs (pg_dump, mysqldump, vzdump)
+```
+
+## Plugins
+
+Built-ins live in `plugins/<app-id>/plugin.yaml` and are embedded in the binary
+(`postgres`, `immich`, `proxmox-lxc`); user manifests in
+`~/.config/backmystack/plugins/<app-id>/plugin.yaml` override them.
+
+- Four hook phases: `pre_backup`, `post_backup`, `pre_restore`, `post_restore`.
+- Hooks are `preset` (`pg_dump`, `mysqldump`, `vzdump`), `exec` (argv + context
+  `container`/`host`), or `shell` (escape hatch, warned by lint).
+- `BACKMYSTACK_*` contract: `BACKMYSTACK_RUN_ID`, `BACKMYSTACK_APP_ID`,
+  `BACKMYSTACK_PHASE`, `BACKMYSTACK_STAGE_DIR`, `BACKMYSTACK_CONTAINER_ID`,
+  `BACKMYSTACK_DRY_RUN`.
+- Optional per-plugin restore entrypoint satisfied by `bms restore <app>`:
+
+```yaml
+restore:
+  context: container   # or host
+  command: [sh, -c, "echo app-aware restore"]
+  note: optional note shown in docs/dry-run
+```
+
+During `bms restore`, data files are copied back first, then the plugin's
+`restore` command runs (if declared), then `post_restore` hooks rehydrate
+databases/services.
+
+## Web view (`bms serve`)
+
+Served by the binary with embedded zero-build SPA (no CDN/framework). Full peer
+to the CLI, sharing the same `ActionService` and file-backed state
+(`~/.local/state/backmystack/runs/<ulid>/{meta.json,events.jsonl}`):
+
+- `GET /api/v1/actions`, `POST /api/v1/actions/<id>` (JSON params incl. `dry_run`)
+- `GET /api/v1/runs`, `GET /api/v1/runs/<id>`
+- `POST /api/v1/runs/<id>/abort`, `GET /api/v1/runs/<id>/events` (SSE replay + live)
+- `GET /api/v1/plugins`, `GET/PUT /api/v1/plugins/<id>` (edit manifests)
+- `GET/PUT /api/v1/config` (targets, path overrides)
+
+## Docs
+
+VitePress action reference lives in `docs/` (`docs/index.md`, generated pages
+under `docs/reference/actions/`, `.vitepress/config.ts`). Regenerate with:
+
+```sh
+bms docs export --out docs/reference/actions
+```
+
+The site is static and separate: no runtime/build dependency is added to the
+shipped CLI or web UI.
