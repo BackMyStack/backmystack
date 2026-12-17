@@ -105,6 +105,17 @@ a { color: var(--accent); }
 .brand-name { font-size: 17px; font-weight: 700; letter-spacing: 0.01em; }
 .brand-sub { color: var(--muted); font-size: 12px; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
+.main-nav { display: flex; align-items: center; gap: 4px; margin-left: 8px; margin-right: auto; }
+.main-nav a {
+  text-decoration: none;
+  color: var(--muted);
+  padding: 7px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.main-nav a:hover { color: var(--text); background: var(--chip); }
+.main-nav a.active { color: var(--accent); background: var(--chip); }
 .target-pill {
   border-radius: 999px;
   padding: 6px 12px;
@@ -181,6 +192,7 @@ main {
   margin: 0 auto;
   padding: 20px 22px 110px;
 }
+.discover-panel { margin-bottom: 16px; }
 .panel {
   background: var(--bg-elev);
   border: 1px solid var(--border);

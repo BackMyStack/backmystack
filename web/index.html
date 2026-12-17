@@ -16,6 +16,10 @@
         <div class="brand-sub" id="host-line">loading…</div>
       </div>
     </div>
+    <nav class="main-nav" id="main-nav">
+      <a href="#apps" data-view="apps" class="active">Applications</a>
+      <a href="#plugins" data-view="plugins">Plugins</a>
+    </nav>
     <div class="top-actions">
       <button class="target-pill" id="target-pill" title="Open settings">no target</button>
       <button class="icon-btn" id="theme-toggle" title="Toggle dark mode">🌙</button>
@@ -26,34 +30,8 @@
   <main>
     <div id="toast" class="toast hidden"></div>
 
-    <section id="apps-section">
-      <div class="section-head">
-        <h2>Applications <span class="count" id="apps-count"></span></h2>
-        <div class="row">
-          <button id="refresh-btn">Refresh</button>
-          <button id="add-app-btn" class="primary">+ Add app</button>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table class="apps-table">
-          <thead>
-            <tr>
-              <th>Application</th>
-              <th>Plugin / Entity</th>
-              <th>Paths</th>
-              <th>Last backed up</th>
-              <th>Backup now</th>
-              <th>Restore</th>
-            </tr>
-          </thead>
-          <tbody id="apps-list"></tbody>
-        </table>
-      </div>
-      <div id="apps-empty"></div>
-    </section>
-
-    <section id="discover-section" class="two-col">
-      <div class="panel">
+    <div id="view-apps" class="view">
+      <section id="discover-section" class="panel discover-panel">
         <div class="section-head">
           <h2>Discover</h2>
           <button id="discover-btn" class="primary">Scan runtimes</button>
@@ -64,9 +42,45 @@
         </p>
         <div id="entities"></div>
         <div id="unmapped"></div>
-      </div>
+      </section>
 
-      <div class="panel">
+      <section id="apps-section">
+        <div class="section-head">
+          <h2>Applications <span class="count" id="apps-count"></span></h2>
+          <div class="row">
+            <button id="refresh-btn">Refresh</button>
+            <button id="add-app-btn" class="primary">+ Add app</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="apps-table">
+            <thead>
+              <tr>
+                <th>Application</th>
+                <th>Plugin / Entity</th>
+                <th>Paths</th>
+                <th>Last backed up</th>
+                <th>Backup now</th>
+                <th>Restore</th>
+              </tr>
+            </thead>
+            <tbody id="apps-list"></tbody>
+          </table>
+        </div>
+        <div id="apps-empty"></div>
+      </section>
+
+      <section id="runs-section" class="panel">
+        <div class="section-head">
+          <h2>Recent runs</h2>
+          <button id="runs-refresh">Refresh</button>
+        </div>
+        <div id="runs-list" class="runs"></div>
+      </section>
+    </div>
+
+    <div id="view-plugins" class="view hidden">
+      <section id="plugins-section" class="panel">
         <div class="section-head">
           <h2>Plugins</h2>
           <button id="add-plugin-btn" class="primary">+ Add plugin</button>
@@ -75,18 +89,11 @@
           Each plugin is a directory: <code id="plugins-dir">plugins/</code> →
           <code>&lt;id&gt;/plugin.yaml</code> (the repo <code>plugins/</code> when running from source,
           otherwise <code>~/.config/backmystack/plugins/</code>). Saved manifests reload immediately.
+          Click a plugin to edit its manifest.
         </p>
         <div id="plugins-list"></div>
-      </div>
-    </section>
-
-    <section id="runs-section" class="panel">
-      <div class="section-head">
-        <h2>Recent runs</h2>
-        <button id="runs-refresh">Refresh</button>
-      </div>
-      <div id="runs-list" class="runs"></div>
-    </section>
+      </section>
+    </div>
   </main>
 
   <!-- Activity drawer -->

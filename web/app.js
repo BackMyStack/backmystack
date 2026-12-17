@@ -905,9 +905,29 @@ async function saveConfig() {
   }
 }
 
+// ---------- view routing ----------
+const VIEWS = ["apps", "plugins"];
+
+function viewFromHash() {
+  const name = (location.hash || "#apps").replace(/^#\/?/, "");
+  return VIEWS.includes(name) ? name : "apps";
+}
+
+function applyView(name) {
+  const view = VIEWS.includes(name) ? name : "apps";
+  for (const v of VIEWS) {
+    $(`#view-${v}`).classList.toggle("hidden", v !== view);
+  }
+  document.querySelectorAll("#main-nav a").forEach((a) => {
+    a.classList.toggle("active", a.dataset.view === view);
+  });
+}
+
 // ---------- wiring ----------
 function init() {
   initTheme();
+  applyView(viewFromHash());
+  window.addEventListener("hashchange", () => applyView(viewFromHash()));
 
   $("#theme-toggle").addEventListener("click", () => {
     const next = THEME_CYCLE[currentThemeMode()];
