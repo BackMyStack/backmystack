@@ -155,147 +155,281 @@ function renderAll() {
   $("#host-line").textContent = `host ${ov.host_id} · ${ov.apps.length} app${ov.apps.length === 1 ? "" : "s"}`;
   const target = (ov.targets || []).find((t) => t.default) || (ov.targets || [])[0];
   $("#target-pill").textContent = target ? `${target.name} · ${target.kind}` : "no target — open settings";
-  renderStats(ov);
   renderApps(ov);
   renderDiscover(ov);
   renderPlugins(ov);
   renderRuns(ov);
 }
 
-function renderStats(ov) {
-  const wrap = $("#stats");
-  wrap.innerHTML = "";
-
-  const backed = ov.apps.filter((a) => a.last_backup);
-  const latest = backed
-    .map((a) => a.last_backup.timestamp)
-    .filter(Boolean)
-    .sort()
-    .pop();
-  const target = (ov.targets || []).find((t) => t.default) || (ov.targets || [])[0];
-
-  const card = (label, value, sub, cls = "") => {
-    const node = el("div", `stat ${cls}`);
-    node.appendChild(el("div", "label", label));
-    node.appendChild(el("div", "value", value));
-    if (sub) node.appendChild(el("div", "sub", sub));
-    wrap.appendChild(node);
-  };
-
-  card("Applications", String(ov.apps.length), `${backed.length} with a snapshot`);
-  card(
-    "Last backup",
-    latest ? relativeTime(latest) : "never",
-    latest ? new Date(latest).toLocaleString() : "no snapshots yet"
-  );
-  card("Target", target ? target.name : "—", target ? `${target.kind} · ${target.path}` : "configure in settings", target ? "" : "warn");
-  card(
-    "Snapshots",
-    String(ov.snapshots_count ?? 0),
-    ov.snapshots_error ? `listing error: ${ov.snapshots_error}` : "available on target",
-    ov.snapshots_error ? "warn" : ""
-  );
-  if ((ov.unmapped || []).length) {
-    card("Unmapped", String(ov.unmapped.length), "review in Discover", "warn");
-  }
-}
-
 // ---------- apps ----------
 function renderApps(ov) {
-  const list = $("#apps-list");
+  const tbody = $("#apps-list");
+  const emptyWrap = $("#apps-empty");
   $("#apps-count").textContent = ov.apps.length ? `(${ov.apps.length})` : "";
-  list.innerHTML = "";
+  tbody.innerHTML = "";
+  emptyWrap.innerHTML = "";
+  emptyWrap.classList.add("hidden");
 
   if (!ov.apps.length) {
+    emptyWrap.classList.remove("hidden");
     const empty = el("div", "empty");
-    empty.appendChild(el("strong", null, "No applications resolved"));
+    empty.appendChild(el("strong", null, "No applications yet"));
     empty.appendChild(
-      document.createTextNode(
-        "Add a plugin, then scan runtimes in Discover, or define apps manually in Settings (config.yaml)."
-      )
+      document.createTextNode("Click “+ Add app” to pick a plugin, or scan runtimes in Discover below.")
     );
-    list.appendChild(empty);
+    emptyWrap.appendChild(empty);
     return;
   }
 
   for (const app of ov.apps) {
-    const card = el("div", "app-card");
+    const tr = document.createElement("tr");
 
-    // Header
-    const top = el("div", "app-top");
-    top.appendChild(el("div", "app-icon", (app.app_id || "?").slice(0, 1).toUpperCase()));
-    const title = el("div", "app-title");
-    title.appendChild(el("div", "app-name", app.app_id));
-    const subParts = [app.plugin_name || app.plugin];
-    if (app.entity) subParts.push(app.entity.name + (app.entity.image ? ` · ${app.entity.image}` : ""));
-    title.appendChild(el("div", "meta", subParts.join(" · ")));
-    top.appendChild(title);
+    // Application
+    const tdApp = el("td", "col-app");
+    tdApp.appendChild(el("div", "app-name-cell", app.app_id));
+    if (app.has_restore) tdApp.appendChild(el("span", "badge ok", "restore cmd"));
+    tr.appendChild(tdApp);
 
-    const status = el("div", "app-status");
-    status.appendChild(
-      app.last_backup
-        ? el("span", "badge ok", `backed up ${relativeTime(app.last_backup.timestamp)}`)
-        : el("span", "badge warn", "never backed up")
-    );
-    top.appendChild(status);
-    card.appendChild(top);
-
-    // Last backup detail
-    const backupLine = el("div", "backup-line");
-    if (app.last_backup) {
-      backupLine.appendChild(el("span", "meta", "Last backup:"));
-      const when = el("span", "when", new Date(app.last_backup.timestamp).toLocaleString());
-      when.title = app.last_backup.snapshot_id;
-      backupLine.appendChild(when);
-      backupLine.appendChild(el("span", "meta", `· snapshot ${shortId(app.last_backup.snapshot_id)}`));
-      backupLine.appendChild(el("span", "badge", app.last_backup.backend));
+    // Plugin / Entity
+    const tdPlugin = el("td", "col-plugin");
+    tdPlugin.appendChild(el("div", "plugin-line", app.plugin_name || app.plugin));
+    tdPlugin.appendChild(el("div", "meta", `plugin: ${app.plugin}`));
+    if (app.entity) {
+      const line = el("div", "entity-line");
+      line.appendChild(el("span", "badge", app.entity.runtime));
+      line.appendChild(el("span", "meta", app.entity.name));
+      tdPlugin.appendChild(line);
+      if (app.entity.image) tdPlugin.appendChild(el("div", "meta", app.entity.image));
     } else {
-      backupLine.appendChild(el("span", "meta", "No snapshot found for this app on the target yet."));
+      tdPlugin.appendChild(el("div", "meta", "manual paths"));
     }
-    card.appendChild(backupLine);
+    tr.appendChild(tdPlugin);
 
     // Paths
-    const paths = el("div", "paths");
+    const tdPaths = el("td", "col-paths");
+    const paths = el("div", "paths-cell");
     const incRow = el("div", "chips");
-    incRow.appendChild(el("span", "meta", "include"));
     for (const p of app.include_paths || []) incRow.appendChild(el("span", "chip", p));
-    if (!(app.include_paths || []).length) incRow.appendChild(el("span", "meta", "(none — hooks only)"));
+    if (!(app.include_paths || []).length) incRow.appendChild(el("span", "meta", "hooks only"));
     paths.appendChild(incRow);
     if ((app.exclude_paths || []).length) {
       const excRow = el("div", "chips");
-      excRow.appendChild(el("span", "meta", "exclude"));
       for (const p of app.exclude_paths) excRow.appendChild(el("span", "chip exclude", p));
       paths.appendChild(excRow);
     }
     if ((app.pre_backup || []).length) {
       const hookRow = el("div", "chips");
-      hookRow.appendChild(el("span", "meta", "pre_backup"));
       for (const h of app.pre_backup) hookRow.appendChild(el("span", "chip hook", h));
       paths.appendChild(hookRow);
     }
-    card.appendChild(paths);
+    tdPaths.appendChild(paths);
+    tr.appendChild(tdPaths);
 
-    // Actions
-    const actions = el("div", "app-actions");
+    // Last backed up
+    const tdLast = el("td", "col-last");
+    const backup = el("div", "backup-cell");
+    if (app.last_backup) {
+      backup.appendChild(el("span", "badge ok", `backed up ${relativeTime(app.last_backup.timestamp)}`));
+      if (app.last_backup.timestamp) {
+        backup.appendChild(el("span", "meta", new Date(app.last_backup.timestamp).toLocaleString()));
+      }
+      backup.appendChild(
+        el("span", "meta", `snapshot ${shortId(app.last_backup.snapshot_id)} · ${app.last_backup.backend}`)
+      );
+    } else {
+      backup.appendChild(el("span", "badge warn", "never backed up"));
+      backup.appendChild(el("span", "meta", "no snapshot on target"));
+    }
+    tdLast.appendChild(backup);
+    tr.appendChild(tdLast);
+
+    // Backup now
+    const tdBackup = el("td", "col-action");
     const backupBtn = el("button", "primary", "Back up now");
     backupBtn.addEventListener("click", () => {
       startRun("backup.run", { apps: [app.app_id] }, `Backup · ${app.app_id}`);
     });
+    tdBackup.appendChild(backupBtn);
+    tr.appendChild(tdBackup);
+
+    // Restore / preview
+    const tdRestore = el("td", "col-action");
+    const actions = el("div", "action-stack");
     const previewBtn = el("button", null, "Preview");
+    previewBtn.title = "Dry-run preview of this app's backup";
     previewBtn.addEventListener("click", () => {
       showSync("backup.run", { apps: [app.app_id], dry_run: true }, `Preview backup · ${app.app_id}`);
     });
     const restoreBtn = el("button", null, "Restore…");
     restoreBtn.addEventListener("click", () => openRestore(app));
-    actions.appendChild(backupBtn);
     actions.appendChild(previewBtn);
     actions.appendChild(restoreBtn);
-    if (app.has_restore) {
-      actions.appendChild(el("span", "badge", `restore cmd (${app.restore_context || "hook"})`));
-    }
-    card.appendChild(actions);
+    tdRestore.appendChild(actions);
+    tr.appendChild(tdRestore);
 
-    list.appendChild(card);
+    tbody.appendChild(tr);
+  }
+}
+
+// ---------- add app ----------
+function sanitizeSlug(value) {
+  return (value || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function showAddStep(step) {
+  for (const id of ["add-step-plugin", "add-step-config", "add-step-newplugin"]) {
+    $(`#${id}`).classList.toggle("hidden", id !== step);
+  }
+}
+
+function openAddApp() {
+  state.addPluginId = null;
+  $("#add-app-status").textContent = "";
+  $("#add-plugin-status").textContent = "";
+  renderAddPicker();
+  showAddStep("add-step-plugin");
+  showModal("modal-add-app");
+}
+
+function renderAddPicker() {
+  const grid = $("#add-plugin-picker");
+  grid.innerHTML = "";
+  const plugins = state.overview?.plugins || [];
+  for (const p of plugins) {
+    const card = el("div", "pick-card");
+    card.appendChild(el("div", "pick-name", p.name || p.id));
+    card.appendChild(el("div", "pick-id", p.id + (p.version ? ` · v${p.version}` : "")));
+    if (p.description) card.appendChild(el("div", "pick-desc", p.description));
+    const badges = el("div", "row");
+    if (p.has_restore) badges.appendChild(el("span", "badge ok", "restore"));
+    badges.appendChild(el("span", "badge", p.builtin ? "built-in" : "repo"));
+    card.appendChild(badges);
+    card.addEventListener("click", () => showAddAppConfig(p.id));
+    grid.appendChild(card);
+  }
+  const custom = el("div", "pick-card custom");
+  custom.appendChild(el("div", "pick-name", "+ Custom new plugin"));
+  custom.appendChild(
+    el("div", "pick-desc", "Write a new plugin.yaml into the plugins directory, then configure an app.")
+  );
+  custom.addEventListener("click", openAddCustomPlugin);
+  grid.appendChild(custom);
+}
+
+function showAddAppConfig(pluginId, presetAppId) {
+  const ov = state.overview;
+  const plugin = (ov?.plugins || []).find((p) => p.id === pluginId);
+  if (!plugin) {
+    toast(`Plugin '${pluginId}' not found`, "err");
+    return;
+  }
+  state.addPluginId = pluginId;
+  $("#add-config-plugin").textContent = plugin.name ? `${plugin.name} (${plugin.id})` : plugin.id;
+  $("#add-app-id").value = presetAppId || sanitizeSlug(plugin.id);
+
+  const select = $("#add-app-entity");
+  select.innerHTML = "";
+  const noneOpt = el("option", null, "None — manual host paths");
+  noneOpt.value = "";
+  select.appendChild(noneOpt);
+  for (const e of ov.entities || []) {
+    const opt = el("option", null, `${e.runtime} · ${e.name}${e.image ? ` (${e.image})` : ""}`);
+    opt.value = e.name;
+    select.appendChild(opt);
+  }
+
+  const includeInput = $("#add-app-include");
+  const excludeInput = $("#add-app-exclude");
+  const hint = $("#add-app-paths-hint");
+  const pluginIncludes = (plugin.include_paths || []).filter((p) => p !== "*");
+
+  const applyPathsForEntity = () => {
+    if (select.value) {
+      includeInput.value = "";
+      includeInput.placeholder = "leave empty to auto-map container mounts to host paths";
+      hint.textContent =
+        "Entity selected: leave include paths empty to auto-resolve mounts to host paths, or enter explicit host paths.";
+    } else {
+      includeInput.value = pluginIncludes.join("\n");
+      includeInput.placeholder = "/path/on/host";
+      hint.textContent =
+        "No entity: enter the host paths to back up (plugin defaults shown — edit as needed).";
+    }
+    excludeInput.value = (plugin.exclude_paths || []).join("\n");
+  };
+  select.onchange = applyPathsForEntity;
+  applyPathsForEntity();
+  $("#add-app-status").textContent = "";
+  showAddStep("add-step-config");
+}
+
+function linesOf(textarea) {
+  return textarea.value
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+async function saveAddApp() {
+  const status = $("#add-app-status");
+  const appId = $("#add-app-id").value.trim();
+  if (!/^[a-z0-9_-]+$/.test(appId)) {
+    status.textContent = "App id must be a lowercase slug (a-z, 0-9, -, _).";
+    return;
+  }
+  const payload = {
+    app_id: appId,
+    plugin: state.addPluginId,
+    entity: $("#add-app-entity").value || "",
+    include_paths: linesOf($("#add-app-include")),
+    exclude_paths: linesOf($("#add-app-exclude")),
+  };
+  status.textContent = "saving…";
+  try {
+    const res = await postJson("/api/v1/apps/pin", payload);
+    toast(`Added '${res.app_id}' with plugin '${res.plugin}' → ${res.saved}`);
+    hideModal("modal-add-app");
+    await loadOverview();
+  } catch (e) {
+    status.textContent = `error: ${e.message}`;
+  }
+}
+
+function openAddCustomPlugin() {
+  $("#add-plugin-id").value = "";
+  $("#add-plugin-yaml").value = NEW_PLUGIN_TEMPLATE;
+  $("#add-plugin-status").textContent = "";
+  showAddStep("add-step-newplugin");
+}
+
+async function createCustomPlugin() {
+  const id = $("#add-plugin-id").value.trim();
+  const yaml = $("#add-plugin-yaml").value;
+  const status = $("#add-plugin-status");
+  if (!/^[a-z0-9_-]+$/.test(id)) {
+    status.textContent = "Plugin id must be a lowercase slug (a-z, 0-9, -, _).";
+    return;
+  }
+  const match = yaml.match(/^id:\s*['"]?([^'"\s#]+)/m);
+  if (match && match[1] !== id) {
+    status.textContent = `Manifest id '${match[1]}' must match plugin id '${id}'.`;
+    return;
+  }
+  status.textContent = "saving…";
+  try {
+    const res = await api(`/api/v1/plugins/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      headers: { "content-type": "text/plain" },
+      body: yaml,
+    });
+    toast(`Saved ${res.saved}`);
+    await loadOverview();
+    showAddAppConfig(id);
+  } catch (e) {
+    status.textContent = `error: ${e.message}`;
   }
 }
 
@@ -784,6 +918,11 @@ function init() {
   $("#refresh-btn").addEventListener("click", loadOverview);
   $("#runs-refresh").addEventListener("click", loadOverview);
   $("#discover-btn").addEventListener("click", runDiscover);
+  $("#add-app-btn").addEventListener("click", openAddApp);
+  $("#add-back-to-picker").addEventListener("click", () => showAddStep("add-step-plugin"));
+  $("#add-back-to-picker2").addEventListener("click", () => showAddStep("add-step-plugin"));
+  $("#add-app-save").addEventListener("click", saveAddApp);
+  $("#add-plugin-create").addEventListener("click", createCustomPlugin);
   $("#add-plugin-btn").addEventListener("click", () => openPluginModal(null));
   $("#plugin-save").addEventListener("click", savePlugin);
   $("#config-save").addEventListener("click", saveConfig);

@@ -26,14 +26,30 @@
   <main>
     <div id="toast" class="toast hidden"></div>
 
-    <section class="stats" id="stats"></section>
-
     <section id="apps-section">
       <div class="section-head">
         <h2>Applications <span class="count" id="apps-count"></span></h2>
-        <button id="refresh-btn">Refresh</button>
+        <div class="row">
+          <button id="refresh-btn">Refresh</button>
+          <button id="add-app-btn" class="primary">+ Add app</button>
+        </div>
       </div>
-      <div id="apps-list" class="apps"></div>
+      <div class="table-wrap">
+        <table class="apps-table">
+          <thead>
+            <tr>
+              <th>Application</th>
+              <th>Plugin / Entity</th>
+              <th>Paths</th>
+              <th>Last backed up</th>
+              <th>Backup now</th>
+              <th>Restore</th>
+            </tr>
+          </thead>
+          <tbody id="apps-list"></tbody>
+        </table>
+      </div>
+      <div id="apps-empty"></div>
     </section>
 
     <section id="discover-section" class="two-col">
@@ -88,6 +104,64 @@
     </div>
     <pre id="activity-log" class="log"></pre>
   </aside>
+
+  <!-- Add app modal -->
+  <div id="modal-add-app" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Add application</h3>
+        <button class="modal-close" data-close="modal-add-app">✕</button>
+      </div>
+      <div class="modal-body">
+        <!-- Step 1: choose plugin -->
+        <div id="add-step-plugin">
+          <p class="hint">
+            Pick a plugin for the app, or create a custom new plugin manifest saved to
+            <code>plugins/&lt;id&gt;/plugin.yaml</code> (or <code>~/.config/backmystack/plugins/</code> when installed).
+          </p>
+          <div id="add-plugin-picker" class="picker-grid"></div>
+        </div>
+
+        <!-- Step 2: configure app -->
+        <div id="add-step-config" class="hidden">
+          <div class="row spread">
+            <div>
+              <span class="meta">Adding app with plugin</span>
+              <strong id="add-config-plugin"></strong>
+            </div>
+            <button id="add-back-to-picker">← Change plugin</button>
+          </div>
+          <label for="add-app-id">App id</label>
+          <input id="add-app-id" placeholder="myapp" spellcheck="false" />
+          <label for="add-app-entity">Entity (container / LXC / host)</label>
+          <select id="add-app-entity"></select>
+          <label for="add-app-include">Include paths (one absolute host path per line)</label>
+          <textarea id="add-app-include" rows="4" spellcheck="false"></textarea>
+          <div class="meta" id="add-app-paths-hint"></div>
+          <label for="add-app-exclude">Exclude paths (one per line)</label>
+          <textarea id="add-app-exclude" rows="3" spellcheck="false"></textarea>
+          <div class="actions-inline">
+            <button id="add-app-save" class="primary">Add app to config</button>
+            <button class="modal-close" data-close="modal-add-app">Cancel</button>
+            <span id="add-app-status" class="meta"></span>
+          </div>
+        </div>
+
+        <!-- Step 3: custom plugin manifest -->
+        <div id="add-step-newplugin" class="hidden">
+          <label for="add-plugin-id">Plugin id</label>
+          <input id="add-plugin-id" placeholder="myapp" spellcheck="false" />
+          <label for="add-plugin-yaml">Manifest (<code>plugin.yaml</code>)</label>
+          <textarea id="add-plugin-yaml" spellcheck="false"></textarea>
+          <div class="actions-inline">
+            <button id="add-plugin-create" class="primary">Save plugin &amp; continue</button>
+            <button id="add-back-to-picker2">← Back</button>
+            <span id="add-plugin-status" class="meta"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <!-- Restore modal -->
   <div id="modal-restore" class="modal hidden">

@@ -171,6 +171,8 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
                 "version": p.version,
                 "description": p.description,
                 "has_restore": p.restore.is_some(),
+                "include_paths": p.include_paths,
+                "exclude_paths": p.exclude_paths,
                 "source": plugins.source_of(&p.id).map(|s| s.to_string_lossy().to_string()),
                 "builtin": BUILTIN_PLUGINS.iter().any(|(n, _)| *n == p.id),
                 "repo_path": repo_plugin_path(&p.id).to_string_lossy().to_string(),
@@ -210,6 +212,8 @@ pub struct PinAppRequest {
     pub entity: Option<String>,
     #[serde(default)]
     pub include_paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub exclude_paths: Option<Vec<String>>,
 }
 
 /// Pin an entity (or manual app) to a plugin in the config file.
@@ -236,11 +240,18 @@ pub async fn pin_app(
     let mut cfg = service.engine.config();
     let entry = cfg.apps.entry(app_id.clone()).or_default();
     entry.plugin = Some(body.plugin.clone());
-    if body.entity.is_some() {
-        entry.entity = body.entity.clone();
+    if let Some(entity) = &body.entity {
+        entry.entity = if entity.trim().is_empty() {
+            None
+        } else {
+            Some(entity.trim().to_string())
+        };
     }
     if let Some(paths) = body.include_paths {
         entry.include_paths = paths.into_iter().map(std::path::PathBuf::from).collect();
+    }
+    if let Some(paths) = body.exclude_paths {
+        entry.exclude_paths = paths.into_iter().map(std::path::PathBuf::from).collect();
     }
     cfg.validate()?;
     let yaml = cfg.to_yaml()?;
