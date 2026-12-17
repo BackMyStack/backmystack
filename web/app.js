@@ -211,16 +211,23 @@ function renderApps(ov) {
     const tdPaths = el("td", "col-paths");
     const paths = el("div", "paths-cell");
     const incRow = el("div", "chips");
+    incRow.appendChild(el("span", "meta", "include"));
     for (const p of app.include_paths || []) incRow.appendChild(el("span", "chip", p));
     if (!(app.include_paths || []).length) incRow.appendChild(el("span", "meta", "hooks only"));
     paths.appendChild(incRow);
     if ((app.exclude_paths || []).length) {
       const excRow = el("div", "chips");
-      for (const p of app.exclude_paths) excRow.appendChild(el("span", "chip exclude", p));
+      excRow.appendChild(el("span", "meta", "exclude"));
+      for (const p of app.exclude_paths) {
+        const chip = el("span", "chip exclude", p);
+        chip.title = "Excluded from backups (not captured)";
+        excRow.appendChild(chip);
+      }
       paths.appendChild(excRow);
     }
     if ((app.pre_backup || []).length) {
       const hookRow = el("div", "chips");
+      hookRow.appendChild(el("span", "meta", "hooks"));
       for (const h of app.pre_backup) hookRow.appendChild(el("span", "chip hook", h));
       paths.appendChild(hookRow);
     }

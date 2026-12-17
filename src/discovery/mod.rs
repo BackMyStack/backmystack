@@ -279,7 +279,10 @@ fn build_app(
     } else {
         resolve_include_paths(entity.as_ref(), plugin)
     };
-    let mut exclude_paths = plugin.exclude_paths.clone();
+    // Plugin excludes are declared in container/entity path space; map them onto
+    // the matching host mount sources so they actually match staged paths.
+    // Manual override excludes are host paths and stay verbatim.
+    let mut exclude_paths = resolve_exclude_paths(entity.as_ref(), &plugin.exclude_paths);
     exclude_paths.extend(ov.exclude_paths.iter().cloned());
     ResolvedApp {
         app_id: app_id.to_string(),
@@ -289,6 +292,37 @@ fn build_app(
         exclude_paths,
         using_fallback: false,
     }
+}
+
+/// Map plugin exclude paths (declared relative to container destinations) onto
+/// the entity's host mount sources. Paths that match no mount stay verbatim.
+fn resolve_exclude_paths(entity: Option<&DiscoveredEntity>, excludes: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for ex in excludes {
+        let mut mapped: Option<PathBuf> = None;
+        if let Some(entity) = entity {
+            for mount in &entity.mounts {
+                if mount.destination == Path::new("/") {
+                    continue;
+                }
+                if ex == &mount.destination || ex.starts_with(&mount.destination) {
+                    let suffix = ex.strip_prefix(&mount.destination).unwrap_or(Path::new(""));
+                    let host = if suffix.as_os_str().is_empty() {
+                        mount.source.clone()
+                    } else {
+                        mount.source.join(suffix)
+                    };
+                    mapped = Some(host);
+                    break;
+                }
+            }
+        }
+        let value = mapped.unwrap_or_else(|| ex.clone());
+        if !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
 }
 
 /// Resolve plugin include paths against the entity's mounts.
@@ -435,6 +469,14 @@ mod tests {
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].app_id, "immich");
         assert_eq!(apps[0].include_paths, vec![PathBuf::from("/srv/app/upload")]);
+        // Plugin excludes are remapped from container destination to host source.
+        assert_eq!(
+            apps[0].exclude_paths,
+            vec![
+                PathBuf::from("/srv/app/upload/thumbs"),
+                PathBuf::from("/srv/app/upload/encoded-video")
+            ]
+        );
     }
 
     #[test]
