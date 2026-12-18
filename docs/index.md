@@ -16,6 +16,10 @@ BackMyStack is a single-binary backup tool targeted towards self-hosters. It mak
 
 The CLI shorthand is **`bms`**. See the [CLI Reference](/cli) for every command and option, and the [Action Reference](/reference/actions/) for the shared CLI/API actions.
 
+<figure>
+  <img src="/screenshots/webui-light.png" alt="BackMyStack web UI showing the Applications table" />
+</figure>
+
 ## Prerequisites
 
 Install `restic` (required for backups/restores): `sudo pacman -S restic` /
@@ -69,16 +73,6 @@ bms config restore --target-name restored --path /srv/backups/bms --snapshot lat
 ```
 
 See the [CLI Reference](/cli) for all commands, flags, exit codes and environment variables.
-
-## Screenshots
-
-<figure>
-  <img src="/screenshots/webui-light.png" alt="BackMyStack web UI (light theme)" />
-</figure>
-
-<figure>
-  <img src="/screenshots/webui-dark.png" alt="BackMyStack web UI (dark theme)" />
-</figure>
 
 ## Configuration (`~/.config/backmystack/config.yaml`)
 
