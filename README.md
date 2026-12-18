@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/public/bms-logo.svg" width="440" alt="BackMyStack logo"></p>
+<p align="center"><img src="docs/public/bms-logo.svg" width="110" alt="BackMyStack logo"></p>
 
 # BackMyStack
 
