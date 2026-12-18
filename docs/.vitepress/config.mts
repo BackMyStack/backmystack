@@ -7,6 +7,9 @@ export default defineConfig({
   head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/bms-logo.svg' }]],
   themeConfig: {
     logo: '/bms-logo.svg',
+    socialLinks: [
+      { icon: 'github', link: 'https://github.com/BackMyStack/backmystack', ariaLabel: 'BackMyStack on GitHub' }
+    ],
     nav: [
       { text: 'Guide', link: '/' },
       { text: 'CLI Reference', link: '/cli' },
