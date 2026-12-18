@@ -17,7 +17,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -553,6 +553,62 @@ pub async fn put_plugin(
         "saved": path.to_string_lossy().to_string(),
         "warnings": warnings,
     })))
+}
+
+fn targets_value(service: &ActionService) -> Value {
+    let cfg = service.engine.config();
+    let targets: Vec<Value> = cfg
+        .targets
+        .iter()
+        .map(|(name, t)| {
+            json!({
+                "name": name,
+                "kind": t.kind,
+                "path": t.path,
+                "options": t.options,
+            })
+        })
+        .collect();
+    json!({
+        "default_target": cfg.default_target,
+        "targets": targets,
+    })
+}
+
+pub async fn get_targets(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {
+    Ok(Json(targets_value(&service)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PutTargetsRequest {
+    #[serde(default)]
+    pub default_target: Option<String>,
+    pub targets: BTreeMap<String, crate::config::TargetConfig>,
+}
+
+pub async fn put_targets(
+    State(service): State<Arc<ActionService>>,
+    Json(body): Json<PutTargetsRequest>,
+) -> ApiResult<Json<Value>> {
+    for name in body.targets.keys() {
+        if name.trim().is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        {
+            return Err(ApiError(BmsError::Config(format!(
+                "target name '{name}' must contain only letters, digits, '-', '_' or '.'"
+            ))));
+        }
+    }
+    let mut cfg = service.engine.config();
+    cfg.targets = body.targets;
+    cfg.default_target = body
+        .default_target
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    write_config(&service, cfg)?;
+    Ok(Json(targets_value(&service)))
 }
 
 pub async fn get_config(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {

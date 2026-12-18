@@ -38,6 +38,7 @@ pub fn router(service: Arc<ActionService>) -> Router {
         .route("/api/v1/plugins", get(api::list_plugins))
         .route("/api/v1/plugins/{id}", get(api::get_plugin).put(api::put_plugin))
         .route("/api/v1/config", get(api::get_config).put(api::put_config))
+        .route("/api/v1/targets", get(api::get_targets).put(api::put_targets))
         .fallback(static_handler)
         .layer(TraceLayer::new_for_http())
         .with_state(service)

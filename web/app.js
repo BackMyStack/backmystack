@@ -1177,21 +1177,201 @@ async function openRestore(app) {
   }
 }
 
-// ---------- settings modal ----------
-async function openSettings() {
-  const status = $("#config-status");
-  status.textContent = "";
-  showModal("modal-settings");
+// ---------- settings page ----------
+let settingsTargets = [];
+let settingsDefault = "";
+
+function applyTargetsResponse(res) {
+  settingsTargets = (res.targets || []).map((t) => ({
+    name: t.name,
+    kind: t.kind,
+    path: t.path,
+    options: Object.entries(t.options || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n"),
+  }));
+  settingsDefault = res.default_target || "";
+}
+
+async function loadSettingsPage() {
   try {
-    const data = await api("/api/v1/config");
-    $("#config-yaml").value = data.yaml;
-    $("#config-path").textContent = data.path;
+    const [targetsRes, configRes] = await Promise.all([
+      api("/api/v1/targets"),
+      api("/api/v1/config"),
+    ]);
+    applyTargetsResponse(targetsRes);
+    renderTargetsPage();
+    renderConfigPage(configRes);
   } catch (e) {
-    status.textContent = `load failed: ${e.message}`;
+    $("#targets-status").textContent = `load failed: ${e.message}`;
   }
 }
 
-async function saveConfig() {
+function renderConfigPage(data) {
+  $("#config-yaml").value = data.yaml;
+  $("#config-path").textContent = data.path;
+  $("#config-status").textContent = "";
+}
+
+function readTargetsDom() {
+  const rows = Array.from(document.querySelectorAll("#targets-list .target-row"));
+  if (!rows.length) return;
+  settingsTargets = rows.map((row) => ({
+    name: row.querySelector('[data-field="name"]').value.trim(),
+    kind: row.querySelector('[data-field="kind"]').value,
+    path: row.querySelector('[data-field="path"]').value.trim(),
+    options: row.querySelector('[data-field="options"]').value,
+  }));
+}
+
+function renderTargetsPage() {
+  const list = $("#targets-list");
+  list.innerHTML = "";
+  if (!settingsTargets.length) {
+    const empty = el("div", "empty");
+    empty.appendChild(el("strong", null, "No targets yet"));
+    empty.appendChild(
+      document.createTextNode("Click “+ Add target” to create your first backup destination.")
+    );
+    list.appendChild(empty);
+    return;
+  }
+  settingsTargets.forEach((t, idx) => {
+    const row = el("div", "target-row");
+    const head = el("div", "target-head");
+    const left = el("div", "row");
+    const isDefault = settingsDefault && settingsDefault === t.name;
+    left.appendChild(el("strong", null, t.name || "(unnamed)"));
+    if (isDefault) left.appendChild(el("span", "badge ok", "★ default"));
+    head.appendChild(left);
+    const headActions = el("div", "row");
+    const defBtn = el("button", null, isDefault ? "Default ✓" : "Set default");
+    defBtn.addEventListener("click", () => {
+      readTargetsDom();
+      const current = settingsTargets[idx];
+      if (current && current.name) {
+        settingsDefault = current.name;
+        renderTargetsPage();
+      }
+    });
+    const delBtn = el("button", "danger", "Remove");
+    delBtn.addEventListener("click", () => {
+      readTargetsDom();
+      const removed = settingsTargets[idx];
+      settingsTargets.splice(idx, 1);
+      if (removed && settingsDefault === removed.name) settingsDefault = "";
+      renderTargetsPage();
+    });
+    headActions.appendChild(defBtn);
+    headActions.appendChild(delBtn);
+    head.appendChild(headActions);
+    row.appendChild(head);
+
+    const grid = el("div", "target-grid");
+    const field = (labelText, inputEl) => {
+      const wrap = el("div");
+      wrap.appendChild(el("label", null, labelText));
+      wrap.appendChild(inputEl);
+      return wrap;
+    };
+    const nameInput = document.createElement("input");
+    nameInput.value = t.name;
+    nameInput.placeholder = "name (e.g. nas)";
+    nameInput.dataset.field = "name";
+    nameInput.spellcheck = false;
+    const kindSel = document.createElement("select");
+    kindSel.dataset.field = "kind";
+    for (const k of ["rsync", "rclone", "restic"]) {
+      const opt = el("option", null, k);
+      opt.value = k;
+      kindSel.appendChild(opt);
+    }
+    kindSel.value = t.kind || "rsync";
+    const pathInput = document.createElement("input");
+    pathInput.value = t.path;
+    pathInput.placeholder = "/srv/backups or remote:bucket/prefix";
+    pathInput.dataset.field = "path";
+    pathInput.spellcheck = false;
+    const optInput = document.createElement("input");
+    optInput.value = t.options || "";
+    optInput.placeholder = "key=value per line (e.g. password_env=RESTIC_PASSWORD)";
+    optInput.dataset.field = "options";
+    optInput.spellcheck = false;
+
+    grid.appendChild(field("Name", nameInput));
+    grid.appendChild(field("Kind", kindSel));
+    grid.appendChild(field("Path / repo", pathInput));
+    grid.appendChild(field("Options", optInput));
+    row.appendChild(grid);
+    list.appendChild(row);
+  });
+}
+
+function addTargetRow() {
+  readTargetsDom();
+  const base = "target";
+  let n = settingsTargets.length + 1;
+  let name = `${base}${n}`;
+  while (settingsTargets.some((t) => t.name === name)) {
+    n += 1;
+    name = `${base}${n}`;
+  }
+  settingsTargets.push({ name, kind: "rsync", path: "", options: "" });
+  if (!settingsDefault) settingsDefault = name;
+  renderTargetsPage();
+}
+
+async function saveTargetsPage() {
+  readTargetsDom();
+  const status = $("#targets-status");
+  const targets = {};
+  for (const t of settingsTargets) {
+    if (!t.name) {
+      status.textContent = "Every target needs a name.";
+      return;
+    }
+    if (targets[t.name]) {
+      status.textContent = `Duplicate target name '${t.name}'.`;
+      return;
+    }
+    if (!t.path) {
+      status.textContent = `Target '${t.name}' needs a path.`;
+      return;
+    }
+    const options = {};
+    for (const rawLine of (t.options || "").split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const eq = line.indexOf("=");
+      if (eq < 1) {
+        status.textContent = `Target '${t.name}': invalid option '${line}' (expected key=value).`;
+        return;
+      }
+      options[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+    }
+    targets[t.name] = { kind: t.kind, path: t.path, options };
+  }
+  if (settingsDefault && !targets[settingsDefault]) settingsDefault = "";
+  status.textContent = "saving…";
+  try {
+    const res = await api("/api/v1/targets", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ default_target: settingsDefault || null, targets }),
+    });
+    applyTargetsResponse(res);
+    renderTargetsPage();
+    $("#targets-status").textContent = "Targets saved.";
+    toast("Targets saved");
+    await loadOverview();
+    const cfg = await api("/api/v1/config");
+    renderConfigPage(cfg);
+  } catch (e) {
+    $("#targets-status").textContent = `error: ${e.message}`;
+  }
+}
+
+async function saveConfigPage() {
   const status = $("#config-status");
   status.textContent = "saving…";
   try {
@@ -1201,29 +1381,18 @@ async function saveConfig() {
       body: $("#config-yaml").value,
     });
     toast(`Config saved to ${res.saved}`);
-    hideModal("modal-settings");
     await loadOverview();
+    const [targetsRes, configRes] = await Promise.all([
+      api("/api/v1/targets"),
+      api("/api/v1/config"),
+    ]);
+    applyTargetsResponse(targetsRes);
+    renderTargetsPage();
+    renderConfigPage(configRes);
+    $("#config-status").textContent = "Saved.";
   } catch (e) {
     status.textContent = `error: ${e.message}`;
   }
-}
-
-// ---------- view routing ----------
-const VIEWS = ["apps", "discover", "plugins"];
-
-function viewFromHash() {
-  const name = (location.hash || "#apps").replace(/^#\/?/, "");
-  return VIEWS.includes(name) ? name : "apps";
-}
-
-function applyView(name) {
-  const view = VIEWS.includes(name) ? name : "apps";
-  for (const v of VIEWS) {
-    $(`#view-${v}`).classList.toggle("hidden", v !== view);
-  }
-  document.querySelectorAll("#main-nav a").forEach((a) => {
-    a.classList.toggle("active", a.dataset.view === view);
-  });
 }
 
 // ---------- wiring ----------
@@ -1236,8 +1405,14 @@ function init() {
     const next = THEME_CYCLE[currentThemeMode()];
     applyTheme(next);
   });
-  $("#settings-btn").addEventListener("click", openSettings);
-  $("#target-pill").addEventListener("click", openSettings);
+  $("#settings-btn").addEventListener("click", () => {
+    location.hash = "#settings";
+  });
+  $("#target-pill").addEventListener("click", () => {
+    location.hash = "#settings";
+  });
+  $("#target-add-btn").addEventListener("click", addTargetRow);
+  $("#targets-save-btn").addEventListener("click", saveTargetsPage);
   $("#refresh-btn").addEventListener("click", loadOverview);
   $("#runs-refresh").addEventListener("click", loadOverview);
   $("#discover-btn").addEventListener("click", runDiscover);
@@ -1263,7 +1438,7 @@ function init() {
   });
   $("#add-plugin-btn").addEventListener("click", () => openPluginModal(null));
   $("#plugin-save").addEventListener("click", savePlugin);
-  $("#config-save").addEventListener("click", saveConfig);
+  $("#config-save").addEventListener("click", saveConfigPage);
   $("#activity-close").addEventListener("click", () => {
     stopActivityStream();
     state.activityRun = null;

@@ -20,6 +20,7 @@
       <a href="#apps" data-view="apps" class="active">Applications</a>
       <a href="#discover" data-view="discover">Discover</a>
       <a href="#plugins" data-view="plugins">Plugins</a>
+      <a href="#settings" data-view="settings">Settings</a>
     </nav>
     <div class="top-actions">
       <button class="target-pill" id="target-pill" title="Open settings">no target</button>
@@ -97,6 +98,42 @@
           Click a plugin to edit its manifest.
         </p>
         <div id="plugins-list"></div>
+      </section>
+    </div>
+    <div id="view-settings" class="view hidden">
+      <section id="targets-section" class="panel">
+        <div class="section-head">
+          <h2>Backup targets</h2>
+          <div class="row">
+            <button id="target-add-btn">+ Add target</button>
+            <button id="targets-save-btn" class="primary">Save targets</button>
+          </div>
+        </div>
+        <p class="hint">
+          The <strong>default target</strong> (★) is used by "Back up now" and schedules without an explicit target.
+          Kinds: <code>rsync</code> (local path or <code>user@host:/path</code>), <code>rclone</code>
+          (<code>remote:bucket/prefix</code> or local path), <code>restic</code> (repo path or
+          <code>rclone:remote:path</code>).
+        </p>
+        <div id="targets-list"></div>
+        <div class="actions-inline">
+          <span id="targets-status" class="meta"></span>
+        </div>
+      </section>
+
+      <section id="config-section" class="panel">
+        <div class="section-head">
+          <h2>Advanced config <span id="config-path" class="meta"></span></h2>
+          <button id="config-save" class="primary">Save config.yaml</button>
+        </div>
+        <p class="hint">
+          Raw <code>config.yaml</code>: <code>host_id</code>, per-app path overrides, <code>plugin_dirs</code>,
+          <code>env</code> and <code>schedules</code>. Saving here also refreshes the targets above.
+        </p>
+        <textarea id="config-yaml" spellcheck="false"></textarea>
+        <div class="actions-inline">
+          <span id="config-status" class="meta"></span>
+        </div>
       </section>
     </div>
   </main>
@@ -270,26 +307,6 @@
           <button id="plugin-save" class="primary">Save to plugins/&lt;id&gt;/plugin.yaml</button>
           <button class="modal-close" data-close="modal-plugin">Cancel</button>
           <span id="plugin-status" class="meta"></span>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- Settings modal -->
-  <div id="modal-settings" class="modal hidden">
-    <div class="modal-card wide">
-      <div class="modal-head">
-        <h3>Settings <span id="config-path" class="meta"></span></h3>
-        <button class="modal-close" data-close="modal-settings">✕</button>
-      </div>
-      <div class="modal-body">
-        <p class="hint">Global configuration (<code>config.yaml</code>): targets, default target, app path
-          overrides and manual app definitions.</p>
-        <textarea id="config-yaml" spellcheck="false"></textarea>
-        <div class="actions-inline">
-          <button id="config-save" class="primary">Save config</button>
-          <button class="modal-close" data-close="modal-settings">Cancel</button>
-          <span id="config-status" class="meta"></span>
         </div>
       </div>
     </div>
