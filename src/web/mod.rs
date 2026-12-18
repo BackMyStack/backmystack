@@ -25,6 +25,7 @@ pub fn router(service: Arc<ActionService>) -> Router {
         .route("/api/v1/overview", get(api::overview))
         .route("/api/v1/apps/pin", post(api::pin_app))
         .route("/api/v1/apps/remove", post(api::remove_app))
+        .route("/api/v1/apps/accept-upgrade", post(api::accept_upgrade))
         .route("/api/v1/schedules", get(api::list_schedules))
         .route(
             "/api/v1/schedules/{name}",
@@ -39,6 +40,7 @@ pub fn router(service: Arc<ActionService>) -> Router {
         .route("/api/v1/plugins/{id}", get(api::get_plugin).put(api::put_plugin))
         .route("/api/v1/config", get(api::get_config).put(api::put_config))
         .route("/api/v1/targets", get(api::get_targets).put(api::put_targets))
+        .route("/api/v1/retention", get(api::get_retention).put(api::put_retention))
         .fallback(static_handler)
         .layer(TraceLayer::new_for_http())
         .with_state(service)

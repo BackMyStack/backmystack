@@ -25,11 +25,19 @@ pub fn restic_env(target: &TargetConfig) -> Result<Vec<(String, String)>> {
         .get("password_env")
         .cloned()
         .unwrap_or_else(|| "RESTIC_PASSWORD".to_string());
-    let mut env: Vec<(String, String)> = Vec::new();
-
-    let env_set = std::env::var(&password_env)
+    // Explicit target env (cloud credentials, per-target overrides).
+    let mut env: Vec<(String, String)> = target
+        .env
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let has_env = |env: &[(String, String)], key: &str| -> bool {
+        env.iter().any(|(k, v)| k == key && !v.is_empty())
+    };
+    let process_has = std::env::var(&password_env)
         .map(|v| !v.is_empty())
         .unwrap_or(false);
+    let target_env_has = has_env(&env, &password_env);
     let opts_password = target
         .options
         .get("password")
@@ -41,13 +49,13 @@ pub fn restic_env(target: &TargetConfig) -> Result<Vec<(String, String)>> {
         .map(|f| !f.is_empty())
         .unwrap_or(false);
 
-    if !env_set && !opts_password && !opts_file {
+    if !process_has && !target_env_has && !opts_password && !opts_file {
         return Err(BmsError::SyncFailed(format!(
             "restic password not configured: set the {password_env} environment variable for the bms service, \
-             or add options.password_file (recommended) / options.password to the target"
+             add it to the target env, or add options.password_file (recommended) / options.password"
         )));
     }
-    if !env_set {
+    if !process_has && !target_env_has {
         if let Some(pw) = target.options.get("password") {
             env.push((password_env.clone(), pw.clone()));
         } else if let Some(file) = target.options.get("password_file") {
@@ -58,7 +66,15 @@ pub fn restic_env(target: &TargetConfig) -> Result<Vec<(String, String)>> {
         }
     }
     if let Some(cache) = target.options.get("cache_dir") {
-        env.push(("RESTIC_CACHE_DIR".to_string(), cache.clone()));
+        if !has_env(&env, "RESTIC_CACHE_DIR") {
+            env.push(("RESTIC_CACHE_DIR".to_string(), cache.clone()));
+        }
+    }
+    if let Some(compression) = target.options.get("compression") {
+        let value = compression.trim();
+        if !value.is_empty() && value != "default" && !has_env(&env, "RESTIC_COMPRESSION") {
+            env.push(("RESTIC_COMPRESSION".to_string(), value.to_string()));
+        }
     }
     Ok(env)
 }
@@ -349,6 +365,23 @@ mod tests {
         let err = restic_env(&target).unwrap_err();
         assert!(err.to_string().contains("password not configured"));
         assert!(err.to_string().contains("BMS_TEST_NO_SUCH_ENV"));
+    }
+
+    #[test]
+    fn target_env_and_compression_are_passed_to_restic() {
+        let target = TargetConfig {
+            path: "s3:https://s3.amazonaws.com/bucket/bms".into(),
+            options: BTreeMap::from([("compression".to_string(), "max".to_string())]),
+            env: BTreeMap::from([
+                ("RESTIC_PASSWORD".to_string(), "pw".to_string()),
+                ("AWS_ACCESS_KEY_ID".to_string(), "key".to_string()),
+            ]),
+            ..Default::default()
+        };
+        let env = restic_env(&target).unwrap();
+        assert!(env.contains(&("AWS_ACCESS_KEY_ID".to_string(), "key".to_string())));
+        assert!(env.contains(&("RESTIC_PASSWORD".to_string(), "pw".to_string())));
+        assert!(env.contains(&("RESTIC_COMPRESSION".to_string(), "max".to_string())));
     }
 
     #[test]

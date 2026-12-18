@@ -27,6 +27,9 @@ pub struct Config {
     /// In-app schedules executed by `bms serve`.
     #[serde(default)]
     pub schedules: BTreeMap<String, ScheduleConfig>,
+    /// Global retention defaults applied to targets without their own policy.
+    #[serde(default)]
+    pub default_retention: RetentionConfig,
 }
 
 /// One schedule entry executed by `bms serve` (in-app scheduler).
@@ -73,6 +76,7 @@ impl Default for Config {
             docker_socket: None,
             env: BTreeMap::new(),
             schedules: BTreeMap::new(),
+            default_retention: RetentionConfig::default(),
         }
     }
 }
@@ -90,10 +94,16 @@ pub struct TargetConfig {
     /// Local repo path or restic repo URI (`rclone:remote:path`).
     pub path: String,
     /// Backend specific options: `password_env` (default `RESTIC_PASSWORD`),
-    /// `password_file`, `password` (discouraged), `cache_dir`.
+    /// `password_file`, `password` (discouraged), `cache_dir`, `compression`
+    /// (`auto`/`off`/`max`).
     #[serde(default)]
     pub options: BTreeMap<String, String>,
+    /// Extra environment for backend subprocesses, e.g. cloud credentials
+    /// (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `B2_ACCOUNT_ID`, ...).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     /// Optional retention policy applied after a successful restic push.
+    /// When empty, the global `default_retention` is used.
     #[serde(default)]
     pub retention: RetentionConfig,
 }
@@ -108,6 +118,7 @@ impl Default for TargetConfig {
             kind: default_target_kind(),
             path: String::new(),
             options: BTreeMap::new(),
+            env: BTreeMap::new(),
             retention: RetentionConfig::default(),
         }
     }
@@ -178,6 +189,10 @@ pub struct AppOverride {
     /// `mysqldump`, `vzdump`). Merged over the plugin preset options.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hook_options: BTreeMap<String, BTreeMap<String, String>>,
+    /// Accepted plugin version (set when the user confirms a breaking major
+    /// plugin upgrade for this app).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_version: Option<String>,
 }
 
 impl Config {
@@ -351,12 +366,22 @@ mod tests {
                 kind: "restic".into(),
                 path: "/tmp/x".into(),
                 options: Default::default(),
+                env: Default::default(),
                 retention: Default::default(),
             },
         );
         cfg.default_target = Some("nas".into());
         let (name, _) = cfg.resolve_target(None).unwrap();
         assert_eq!(name, "nas");
+    }
+
+    #[test]
+    fn target_env_and_default_retention_parse() {
+        let yaml = "targets:\n  s3:\n    path: s3:https://s3.amazonaws.com/bucket/bms\n    env:\n      AWS_ACCESS_KEY_ID: abc\ndefault_retention:\n  keep_daily: 7\n  prune: true\n";
+        let cfg = Config::from_yaml(yaml).unwrap();
+        assert_eq!(cfg.targets["s3"].env["AWS_ACCESS_KEY_ID"], "abc");
+        assert_eq!(cfg.default_retention.keep_daily, Some(7));
+        assert!(cfg.default_retention.is_configured());
     }
 
     #[test]

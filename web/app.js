@@ -215,6 +215,11 @@ function renderApps(ov) {
     const tdApp = el("td", "col-app");
     tdApp.appendChild(el("div", "app-name-cell", app.app_id));
     if (app.has_restore) tdApp.appendChild(el("span", "badge ok", "restore cmd"));
+    if (app.upgrade) {
+      const badge = el("span", "badge warn", "upgrade needed");
+      badge.title = app.upgrade.note;
+      tdApp.appendChild(badge);
+    }
     tr.appendChild(tdApp);
 
     // Plugin / Entity
@@ -348,8 +353,29 @@ function renderApps(ov) {
         el("span", null, `restore cmd (${app.restore_context || "hook"}): ${app.restore_command.join(" ")}`)
       );
     }
+    if (app.upgrade) {
+      info.appendChild(el("span", null, `plugin v${app.upgrade.from_version} -> v${app.upgrade.to_version}: ${app.upgrade.note}`));
+    }
     expandInner.appendChild(info);
     const expandActions = el("div", "row");
+    if (app.upgrade) {
+      const acceptBtn = el("button", "primary", `Accept v${app.upgrade.to_version}`);
+      acceptBtn.title = "Confirm the breaking plugin upgrade for this app";
+      acceptBtn.addEventListener("click", async () => {
+        try {
+          await postJson("/api/v1/apps/accept-upgrade", {
+            app_id: app.app_id,
+            version: app.upgrade.to_version,
+            plugin: app.plugin,
+          });
+          toast(`Accepted plugin v${app.upgrade.to_version} for ${app.app_id}`);
+          await loadOverview();
+        } catch (e) {
+          toast(`Accept failed: ${e.message}`, "err");
+        }
+      });
+      expandActions.appendChild(acceptBtn);
+    }
     const editBtn = el("button", null, "Edit app");
     editBtn.title = "Edit plugin pin, entity and include/exclude overrides in config.yaml";
     editBtn.addEventListener("click", () => {
@@ -1271,8 +1297,66 @@ async function openRestore(app) {
 }
 
 // ---------- settings page ----------
+const STORAGE_PROVIDERS = {
+  local: {
+    label: "Local disk path",
+    template: "/srv/backups/{name}",
+    placeholder: "/srv/backups/bms or ~/backups/bms",
+    envHint: "optional key=value per line (e.g. RESTIC_COMPRESSION=auto)",
+  },
+  s3: {
+    label: "Amazon S3 / S3-compatible",
+    template: "s3:https://s3.amazonaws.com/bucket/{name}",
+    placeholder: "s3:https://s3.amazonaws.com/bucket/prefix (or MinIO endpoint)",
+    envHint: "AWS_ACCESS_KEY_ID=...\nAWS_SECRET_ACCESS_KEY=...\n(optional AWS_SESSION_TOKEN)",
+  },
+  b2: {
+    label: "Backblaze B2",
+    template: "b2:bucket-{name}",
+    placeholder: "b2:<bucket>:prefix",
+    envHint: "B2_ACCOUNT_ID=...\nB2_ACCOUNT_KEY=...",
+  },
+  rclone: {
+    label: "rclone remote (S3/WebDAV/Drive...)",
+    template: "rclone:remote:{name}",
+    placeholder: "rclone:<remote>:bucket/prefix",
+    envHint: "configure the remote with `rclone config`; rclone binary required",
+  },
+  rest: {
+    label: "REST server (restic rest-server)",
+    template: "rest:https://restic.example.com/{name}",
+    placeholder: "rest:https://host:8000/",
+    envHint: "RESTIC_REST_USERNAME=...\nRESTIC_REST_PASSWORD=...",
+  },
+  sftp: {
+    label: "SFTP (ssh)",
+    template: "sftp:user@host:/srv/restic/{name}",
+    placeholder: "sftp:user@host:/path",
+    envHint: "uses your SSH key/agent",
+  },
+  custom: {
+    label: "Custom (any restic repo URI)",
+    template: "",
+    placeholder: "/path or s3:... / b2:... / rclone:... / rest:... / sftp:...",
+    envHint: "optional key=value per line",
+  },
+};
+
 let settingsTargets = [];
 let settingsDefault = "";
+let settingsDefaultRetention = {};
+
+function detectProvider(path) {
+  const p = (path || "").trim();
+  if (!p) return "local";
+  if (p.startsWith("/") || p.startsWith("~") || p.startsWith(".")) return "local";
+  if (p.startsWith("s3:")) return "s3";
+  if (p.startsWith("b2:")) return "b2";
+  if (p.startsWith("rclone:")) return "rclone";
+  if (p.startsWith("rest:")) return "rest";
+  if (p.startsWith("sftp:")) return "sftp";
+  return "custom";
+}
 
 function parseRetentionText(ret) {
   const r = ret || {};
@@ -1284,18 +1368,33 @@ function parseRetentionText(ret) {
   return bits.join(", ");
 }
 
+function renderDefaultRetention() {
+  const text = parseRetentionText(settingsDefaultRetention);
+  $("#default-retention-summary").textContent = text || "not configured";
+}
+
+const KNOWN_TARGET_OPTIONS = ["password_env", "password_file", "cache_dir", "compression"];
+
 function applyTargetsResponse(res) {
   settingsTargets = (res.targets || []).map((t) => ({
     name: t.name,
     kind: t.kind || "restic",
     path: t.path,
+    provider: detectProvider(t.path),
     passwordEnv: (t.options && t.options.password_env) || "RESTIC_PASSWORD",
+    passwordFile: (t.options && t.options.password_file) || "",
+    cacheDir: (t.options && t.options.cache_dir) || "",
+    compression: (t.options && t.options.compression) || "default",
     extraOptions: Object.fromEntries(
-      Object.entries(t.options || {}).filter(([k]) => k !== "password_env")
+      Object.entries(t.options || {}).filter(([k]) => !KNOWN_TARGET_OPTIONS.includes(k))
     ),
+    envText: Object.entries(t.env || {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n"),
     retentionText: parseRetentionText(t.retention),
   }));
   settingsDefault = res.default_target || "";
+  settingsDefaultRetention = res.default_retention || {};
 }
 
 async function loadSettingsPage() {
@@ -1306,6 +1405,7 @@ async function loadSettingsPage() {
     ]);
     applyTargetsResponse(targetsRes);
     renderTargetsPage();
+    renderDefaultRetention();
     renderConfigPage(configRes);
   } catch (e) {
     $("#targets-status").textContent = `load failed: ${e.message}`;
@@ -1326,9 +1426,14 @@ function readTargetsDom() {
     return {
       name: row.querySelector('[data-field="name"]').value.trim(),
       kind: prev.kind || "restic",
+      provider: row.querySelector('[data-field="provider"]').value,
       path: row.querySelector('[data-field="path"]').value.trim(),
       passwordEnv: row.querySelector('[data-field="passwordEnv"]').value.trim(),
+      passwordFile: row.querySelector('[data-field="passwordFile"]').value.trim(),
+      cacheDir: row.querySelector('[data-field="cacheDir"]').value.trim(),
+      compression: row.querySelector('[data-field="compression"]').value,
       extraOptions: prev.extraOptions || {},
+      envText: row.querySelector('[data-field="env"]').value,
       retentionText: row.querySelector('[data-field="retention"]').value,
     };
   });
@@ -1379,37 +1484,76 @@ function renderTargetsPage() {
     row.appendChild(head);
 
     const grid = el("div", "target-grid");
-    const field = (labelText, inputEl) => {
-      const wrap = el("div");
+    const field = (labelText, inputEl, extraClass = "") => {
+      const wrap = el("div", extraClass);
       wrap.appendChild(el("label", null, labelText));
       wrap.appendChild(inputEl);
       return wrap;
     };
-    const nameInput = document.createElement("input");
-    nameInput.value = t.name;
-    nameInput.placeholder = "name (e.g. nas)";
-    nameInput.dataset.field = "name";
-    nameInput.spellcheck = false;
-    const pathInput = document.createElement("input");
-    pathInput.value = t.path;
-    pathInput.placeholder = "/srv/backups/bms or rclone:remote:bms";
-    pathInput.dataset.field = "path";
-    pathInput.spellcheck = false;
-    const passInput = document.createElement("input");
-    passInput.value = t.passwordEnv || "RESTIC_PASSWORD";
-    passInput.placeholder = "RESTIC_PASSWORD";
-    passInput.dataset.field = "passwordEnv";
-    passInput.spellcheck = false;
-    const retInput = document.createElement("input");
-    retInput.value = t.retentionText || "";
-    retInput.placeholder = "daily=7, weekly=4, monthly=6";
-    retInput.dataset.field = "retention";
-    retInput.spellcheck = false;
+    const textInput = (value, placeholder, fieldName, type = "text") => {
+      const input = document.createElement("input");
+      input.type = type;
+      input.value = value || "";
+      input.placeholder = placeholder;
+      input.dataset.field = fieldName;
+      input.spellcheck = false;
+      return input;
+    };
+
+    const nameInput = textInput(t.name, "name (e.g. nas)", "name");
+    const providerSel = document.createElement("select");
+    providerSel.dataset.field = "provider";
+    for (const [key, def] of Object.entries(STORAGE_PROVIDERS)) {
+      const opt = el("option", null, def.label);
+      opt.value = key;
+      providerSel.appendChild(opt);
+    }
+    providerSel.value = STORAGE_PROVIDERS[t.provider] ? t.provider : "custom";
+
+    const pathInput = textInput(t.path, "", "path");
+    const envInput = document.createElement("textarea");
+    envInput.rows = 2;
+    envInput.value = t.envText || "";
+    envInput.dataset.field = "env";
+    envInput.spellcheck = false;
+    envInput.style.minHeight = "62px";
+    const passInput = textInput(t.passwordEnv || "RESTIC_PASSWORD", "RESTIC_PASSWORD", "passwordEnv");
+    const fileInput = textInput(t.passwordFile, "optional file path with repo password", "passwordFile");
+    const cacheInput = textInput(t.cacheDir, "optional restic cache dir", "cacheDir");
+    const compSel = document.createElement("select");
+    compSel.dataset.field = "compression";
+    for (const c of ["default", "auto", "off", "max"]) {
+      const opt = el("option", null, c);
+      opt.value = c;
+      compSel.appendChild(opt);
+    }
+    compSel.value = t.compression || "default";
+    const retInput = textInput(t.retentionText, "empty = use default retention", "retention");
+
+    const syncProviderHints = () => {
+      const def = STORAGE_PROVIDERS[providerSel.value] || STORAGE_PROVIDERS.custom;
+      pathInput.placeholder = def.placeholder;
+      envInput.placeholder = def.envHint;
+    };
+    providerSel.addEventListener("change", () => {
+      const def = STORAGE_PROVIDERS[providerSel.value] || STORAGE_PROVIDERS.custom;
+      if (providerSel.value !== "custom") {
+        const currentName = (nameInput.value.trim() || "bms").toLowerCase().replace(/[^a-z0-9_-]+/g, "-");
+        pathInput.value = (def.template || "").replace("{name}", currentName || "bms");
+      }
+      syncProviderHints();
+    });
+    syncProviderHints();
 
     grid.appendChild(field("Name", nameInput));
-    grid.appendChild(field("Repository path / URI", pathInput));
+    grid.appendChild(field("Storage preset", providerSel));
+    grid.appendChild(field("Repository path / URI", pathInput, "span2"));
     grid.appendChild(field("Password env var", passInput));
-    grid.appendChild(field("Retention", retInput));
+    grid.appendChild(field("Password file", fileInput));
+    grid.appendChild(field("Cache dir", cacheInput));
+    grid.appendChild(field("Compression", compSel));
+    grid.appendChild(field("Env vars (key=value per line)", envInput, "span2"));
+    grid.appendChild(field("Retention override", retInput, "span2"));
     row.appendChild(grid);
     list.appendChild(row);
   });
@@ -1427,13 +1571,32 @@ function addTargetRow() {
   settingsTargets.push({
     name,
     kind: "restic",
-    path: "",
+    provider: "local",
+    path: `/srv/backups/${name}`,
     passwordEnv: "RESTIC_PASSWORD",
+    passwordFile: "",
+    cacheDir: "",
+    compression: "default",
     extraOptions: {},
+    envText: "",
     retentionText: "",
   });
   if (!settingsDefault) settingsDefault = name;
   renderTargetsPage();
+}
+
+function parseKeyValueLines(text, label) {
+  const map = {};
+  for (const raw of (text || "").split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const eq = line.indexOf("=");
+    if (eq < 1) {
+      throw new Error(`${label}: invalid line '${line}' (expected key=value)`);
+    }
+    map[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return map;
 }
 
 function parseRetentionInput(text, targetName) {
@@ -1482,10 +1645,17 @@ async function saveTargetsPage() {
       if (t.passwordEnv && t.passwordEnv !== "RESTIC_PASSWORD") {
         options.password_env = t.passwordEnv;
       }
+      if (t.passwordFile) options.password_file = t.passwordFile;
+      if (t.cacheDir) options.cache_dir = t.cacheDir;
+      if (t.compression && t.compression !== "default") {
+        options.compression = t.compression;
+      }
+      const env = parseKeyValueLines(t.envText, `target '${t.name}' env`);
       targets[t.name] = {
         kind: t.kind || "restic",
         path: t.path,
         options,
+        env,
         retention: parseRetentionInput(t.retentionText, t.name),
       };
     }
@@ -1503,6 +1673,7 @@ async function saveTargetsPage() {
     });
     applyTargetsResponse(res);
     renderTargetsPage();
+    renderDefaultRetention();
     $("#targets-status").textContent = "Targets saved.";
     toast("Targets saved");
     await loadOverview();
@@ -1510,6 +1681,57 @@ async function saveTargetsPage() {
     renderConfigPage(cfg);
   } catch (e) {
     $("#targets-status").textContent = `error: ${e.message}`;
+  }
+}
+
+function openRetentionModal() {
+  const r = settingsDefaultRetention || {};
+  $("#ret-last").value = r.keep_last ?? "";
+  $("#ret-daily").value = r.keep_daily ?? "";
+  $("#ret-weekly").value = r.keep_weekly ?? "";
+  $("#ret-monthly").value = r.keep_monthly ?? "";
+  $("#ret-prune").checked = r.prune !== false;
+  $("#retention-status").textContent = "";
+  showModal("modal-retention");
+}
+
+function retNum(id) {
+  const raw = $(id).value.trim();
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : NaN;
+}
+
+async function saveRetentionDefaults() {
+  const status = $("#retention-status");
+  const payload = {
+    keep_last: retNum("#ret-last"),
+    keep_daily: retNum("#ret-daily"),
+    keep_weekly: retNum("#ret-weekly"),
+    keep_monthly: retNum("#ret-monthly"),
+    prune: $("#ret-prune").checked,
+  };
+  for (const [k, v] of Object.entries(payload)) {
+    if (typeof v === "number" && Number.isNaN(v)) {
+      status.textContent = `invalid value for ${k}`;
+      return;
+    }
+  }
+  status.textContent = "saving…";
+  try {
+    const res = await api("/api/v1/retention", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    settingsDefaultRetention = res.default_retention || {};
+    renderDefaultRetention();
+    hideModal("modal-retention");
+    toast("Default retention saved");
+    const cfg = await api("/api/v1/config");
+    renderConfigPage(cfg);
+  } catch (e) {
+    status.textContent = `error: ${e.message}`;
   }
 }
 
@@ -1530,6 +1752,7 @@ async function saveConfigPage() {
     ]);
     applyTargetsResponse(targetsRes);
     renderTargetsPage();
+    renderDefaultRetention();
     renderConfigPage(configRes);
     $("#config-status").textContent = "Saved.";
   } catch (e) {
@@ -1581,6 +1804,8 @@ function init() {
   $("#add-plugin-btn").addEventListener("click", () => openPluginModal(null));
   $("#plugin-save").addEventListener("click", savePlugin);
   $("#config-save").addEventListener("click", saveConfigPage);
+  $("#retention-config-btn").addEventListener("click", openRetentionModal);
+  $("#retention-save").addEventListener("click", saveRetentionDefaults);
   $("#activity-close").addEventListener("click", () => {
     stopActivityStream();
     state.activityRun = null;

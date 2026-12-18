@@ -96,6 +96,17 @@ pub struct ResolvedApp {
     /// True when resolved by a fallback plugin (e.g. `docker-generic`).
     #[serde(default)]
     pub using_fallback: bool,
+    /// Set when the plugin crossed a breaking (major) upgrade since this app's
+    /// last successful backup and the user has not accepted it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<PluginUpgrade>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PluginUpgrade {
+    pub from_version: String,
+    pub to_version: String,
+    pub note: String,
 }
 
 #[async_trait]
@@ -337,6 +348,7 @@ fn build_app(
         exclude_paths,
         hooks: effective_hooks(plugin, ov),
         using_fallback: false,
+        upgrade: None,
     }
 }
 
@@ -576,6 +588,7 @@ mod tests {
                 disabled: true,
                 hooks: None,
                 hook_options: Default::default(),
+                plugin_version: None,
             },
         );
         let (apps, warnings) =
@@ -627,6 +640,7 @@ mod tests {
                 disabled: false,
                 hooks: None,
                 hook_options: Default::default(),
+                plugin_version: None,
             },
         );
         let (apps, _) =

@@ -1,6 +1,7 @@
 //! Checksum manifest generation & verification, plus snapshot manifest.json.
 
 use crate::error::{BmsError, Result};
+use crate::plugin::{HookSet, RestoreSpec};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,6 +24,13 @@ pub struct ManifestApp {
     pub has_restore_command: bool,
     #[serde(default)]
     pub hooks: Vec<String>,
+    /// Effective restore hooks recorded at backup time so old snapshots restore
+    /// with the behavior they were taken with (schema_version >= 2).
+    #[serde(default)]
+    pub restore_hooks: Option<HookSet>,
+    /// Plugin restore command recorded at backup time (schema_version >= 2).
+    #[serde(default)]
+    pub restore: Option<RestoreSpec>,
 }
 
 /// `manifest.json` written at each snapshot root.
@@ -39,7 +47,7 @@ pub struct Manifest {
 impl Manifest {
     pub fn new(run_id: &str, host_id: &str, timestamp: DateTime<Utc>, apps: Vec<ManifestApp>) -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             run_id: run_id.to_string(),
             host_id: host_id.to_string(),
             timestamp,
@@ -255,6 +263,25 @@ mod tests {
         let err = verify_checksums(root).unwrap_err();
         assert!(matches!(err, BmsError::VerificationFailed(_)));
         assert_eq!(err.exit_code(), 7);
+    }
+
+    #[test]
+    fn old_snapshot_manifest_without_restore_fields_still_parses() {
+        let json = r#"{
+          "schema_version": 1,
+          "run_id": "r1",
+          "host_id": "h",
+          "timestamp": "2026-01-01T00:00:00Z",
+          "created_at": "2026-01-01T00:00:00Z",
+          "apps": [
+            {"app_id": "immich", "plugin": "immich", "plugin_version": "1.0.0", "include_paths": ["/data"], "exclude_paths": [], "has_restore_command": true, "hooks": []}
+          ]
+        }"#;
+        let m: Manifest = serde_json::from_str(json).unwrap();
+        assert_eq!(m.schema_version, 1);
+        let app = &m.apps[0];
+        assert!(app.restore_hooks.is_none());
+        assert!(app.restore.is_none());
     }
 
     #[test]

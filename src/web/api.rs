@@ -45,7 +45,7 @@ impl IntoResponse for ApiError {
             BmsError::Discovery(_) => StatusCode::UNPROCESSABLE_ENTITY,
             BmsError::SyncFailed(_) => StatusCode::BAD_GATEWAY,
             BmsError::VerificationFailed(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            BmsError::Aborted(_) => StatusCode::CONFLICT,
+            BmsError::Aborted(_) | BmsError::PluginUpgradeRequired { .. } => StatusCode::CONFLICT,
             BmsError::PreHookFailed { .. } | BmsError::PostHookFailed { .. } => StatusCode::BAD_GATEWAY,
             BmsError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -145,6 +145,7 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
                 "include_paths": app.include_paths,
                 "exclude_paths": app.exclude_paths,
                 "using_fallback": app.using_fallback,
+                "upgrade": app.upgrade,
                 "has_restore": app.plugin.restore.is_some(),
                 "restore_command": app.plugin.restore.as_ref().map(|r| r.command.clone()),
                 "restore_context": app.plugin.restore.as_ref().map(|r| r.context.as_str()),
@@ -269,6 +270,41 @@ pub async fn remove_app(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct AcceptUpgradeRequest {
+    pub app_id: String,
+    pub version: String,
+    #[serde(default)]
+    pub plugin: Option<String>,
+}
+
+/// Accept a breaking plugin upgrade for one app (stores apps.<id>.plugin_version).
+pub async fn accept_upgrade(
+    State(service): State<Arc<ActionService>>,
+    Json(body): Json<AcceptUpgradeRequest>,
+) -> ApiResult<Json<Value>> {
+    if !crate::plugin::is_valid_version(&body.version) {
+        return Err(ApiError(BmsError::Config(format!(
+            "invalid plugin version '{}'",
+            body.version
+        ))));
+    }
+    let mut cfg = service.engine.config();
+    let entry = cfg.apps.entry(body.app_id.clone()).or_default();
+    if let Some(plugin) = &body.plugin {
+        if entry.plugin.is_none() {
+            entry.plugin = Some(plugin.clone());
+        }
+    }
+    entry.disabled = false;
+    entry.plugin_version = Some(body.version.clone());
+    write_config(&service, cfg)?;
+    Ok(Json(json!({
+        "app_id": body.app_id,
+        "accepted_version": body.version,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PinAppRequest {
     pub app_id: String,
     pub plugin: String,
@@ -309,6 +345,10 @@ pub async fn pin_app(
     }
     let mut cfg = service.engine.config();
     let entry = cfg.apps.entry(app_id.clone()).or_default();
+    if entry.plugin.as_deref() != Some(body.plugin.as_str()) {
+        // Switching plugins invalidates any accepted version of the old plugin.
+        entry.plugin_version = None;
+    }
     entry.plugin = Some(body.plugin.clone());
     entry.disabled = false;
     if let Some(entity) = &body.entity {
@@ -579,6 +619,7 @@ fn targets_value(service: &ActionService) -> Value {
                 "kind": t.kind,
                 "path": t.path,
                 "options": t.options,
+                "env": t.env,
                 "retention": t.retention,
             })
         })
@@ -586,6 +627,7 @@ fn targets_value(service: &ActionService) -> Value {
     json!({
         "default_target": cfg.default_target,
         "targets": targets,
+        "default_retention": cfg.default_retention,
     })
 }
 
@@ -623,6 +665,21 @@ pub async fn put_targets(
         .filter(|s| !s.is_empty());
     write_config(&service, cfg)?;
     Ok(Json(targets_value(&service)))
+}
+
+pub async fn get_retention(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {
+    let cfg = service.engine.config();
+    Ok(Json(json!({"default_retention": cfg.default_retention})))
+}
+
+pub async fn put_retention(
+    State(service): State<Arc<ActionService>>,
+    Json(body): Json<crate::config::RetentionConfig>,
+) -> ApiResult<Json<Value>> {
+    let mut cfg = service.engine.config();
+    cfg.default_retention = body;
+    write_config(&service, cfg)?;
+    Ok(Json(json!({"default_retention": service.engine.config().default_retention})))
 }
 
 pub async fn get_config(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {

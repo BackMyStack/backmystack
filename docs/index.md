@@ -29,7 +29,7 @@ bms backup --dry-run
 bms backup
 # 4. List snapshots
 bms snapshots list
-# 5. Preview and run a restore (verified against checksums.sha256)
+# 5. Preview and run a restore (checksums verified; snapshot-recorded restore behavior)
 bms restore <app> --dry-run
 bms restore <app> --yes
 # 6. Plugins

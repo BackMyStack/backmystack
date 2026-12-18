@@ -10,8 +10,10 @@ use crate::discovery::{
 use crate::error::{BmsError, Result};
 use crate::hooks::exec::DefaultHookRunner;
 use crate::hooks::{HookEnv, HookOutcome, HookRunner};
+use crate::discovery::PluginUpgrade;
 use crate::plugin::effective::effective_hooks;
-use crate::plugin::{HookSet, PluginManifest, PluginRegistry, RestoreSpec};
+use crate::plugin::versioning::PluginVersionStore;
+use crate::plugin::{plugin_major, HookSet, PluginManifest, PluginRegistry, RestoreSpec};
 use crate::state::{HookOutcomeSummary, LogSink, RunLock, StateStore};
 use crate::sync::{
     self, local_snapshot_root, PullRequest, SnapshotRef, SyncBackend, SyncRequest,
@@ -93,7 +95,42 @@ impl Engine {
         let entities = discover_all(&self.discoverers).await?;
         let config = self.config();
         let plugins = self.plugins();
-        let (apps, unmapped) = PluginMatcher::resolve(&entities, &plugins, &config);
+        let (mut apps, unmapped) = PluginMatcher::resolve(&entities, &plugins, &config);
+
+        // Breaking plugin upgrade gate: compare the last successful backup's
+        // plugin version (per app) with the current plugin major version.
+        let versions = PluginVersionStore::load(&self.state);
+        for app in &mut apps {
+            let accepted = config
+                .apps
+                .get(&app.app_id)
+                .and_then(|ov| ov.plugin_version.as_deref());
+            if let Some(last) = versions.get(&app.app_id) {
+                if last.plugin == app.plugin.id
+                    && plugin_major(&app.plugin.version) > plugin_major(&last.version)
+                {
+                    let accepted_ok = accepted
+                        .map(|a| plugin_major(a) >= plugin_major(&app.plugin.version))
+                        .unwrap_or(false);
+                    if !accepted_ok {
+                        let note = app
+                            .plugin
+                            .upgrade_note(&last.version, &app.plugin.version)
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "plugin '{}' crossed a breaking upgrade from v{} to v{}; review paths and hooks before continuing",
+                                    app.plugin.id, last.version, app.plugin.version
+                                )
+                            });
+                        app.upgrade = Some(PluginUpgrade {
+                            from_version: last.version.clone(),
+                            to_version: app.plugin.version.clone(),
+                            note,
+                        });
+                    }
+                }
+            }
+        }
         Ok(DiscoveryResult {
             host_id: self.host_id.clone(),
             entities,
@@ -160,6 +197,13 @@ impl Engine {
             ));
         }
 
+        // Targets without their own retention inherit the global default.
+        let mut effective_target = target.clone();
+        if !effective_target.retention.is_configured() && config.default_retention.is_configured() {
+            effective_target.retention = config.default_retention.clone();
+            log.info("using global default retention policy for this target");
+        }
+
         let ts = Utc::now();
         let snapshot_id = sync::snapshot_dir_name(ts, &req.run_id);
         let planned_root = local_snapshot_root(&target, &host_id, &snapshot_id)
@@ -181,6 +225,20 @@ impl Engine {
             };
             log.event("info", "dry_run", format!("dry-run plan for {} app(s)", plan.apps.len()));
             return Ok(BackupOutcome::DryRun(plan));
+        }
+
+        // Breaking plugin upgrades must be accepted by the user first.
+        for app in &selected {
+            if let Some(up) = &app.upgrade {
+                if !req.accept_plugin_upgrade {
+                    return Err(BmsError::PluginUpgradeRequired {
+                        app: app.app_id.clone(),
+                        from: up.from_version.clone(),
+                        to: up.to_version.clone(),
+                        note: up.note.clone(),
+                    });
+                }
+            }
         }
 
         let _lock = RunLock::acquire(&self.state, &target_name)?;
@@ -277,12 +335,18 @@ impl Engine {
                 .map(|a| verify::ManifestApp {
                     app_id: a.app_id.clone(),
                     plugin: a.plugin.id.clone(),
-                    plugin_version: a.plugin.version.clone(),
+                    plugin_version: Some(a.plugin.version.clone()),
                     entity: a.entity.as_ref().map(|e| e.name.clone()),
                     include_paths: a.include_paths.clone(),
                     exclude_paths: a.exclude_paths.clone(),
                     has_restore_command: a.plugin.restore.is_some(),
                     hooks: hook_descriptions(&a.hooks, a.plugin.restore.as_ref()),
+                    restore_hooks: Some(HookSet {
+                        pre_restore: a.hooks.pre_restore.clone(),
+                        post_restore: a.hooks.post_restore.clone(),
+                        ..Default::default()
+                    }),
+                    restore: a.plugin.restore.clone(),
                 })
                 .collect(),
         );
@@ -296,7 +360,7 @@ impl Engine {
             host_id: host_id.clone(),
             snapshot_id: snapshot_id.clone(),
             timestamp: ts,
-            target: target.clone(),
+            target: effective_target,
             stage_dir: snapshot_dir.clone(),
             apps: apps.clone(),
         };
@@ -314,6 +378,13 @@ impl Engine {
                 checksum_path.display()
             ),
         );
+
+        // Remember which plugin versions produced a successful backup (used for
+        // the breaking-upgrade gate on future runs).
+        let mut versions = PluginVersionStore::load(&self.state);
+        for app in &selected {
+            versions.record(&self.state, &app.app_id, &app.plugin.id, &app.plugin.version);
+        }
 
         // Phase post_backup: failure marks run failed but preserves snapshot.
         for app in &selected {
@@ -434,7 +505,29 @@ impl Engine {
             .and_then(|m| plugins.get(&m.plugin))
             .or_else(|| plugins.get(&req.app));
         let app_override = config.apps.get(&req.app).cloned().unwrap_or_default();
-        let effective = plugin.map(|p| effective_hooks(p, &app_override));
+        let use_snapshot_behavior = manifest
+            .as_ref()
+            .map(|m| m.schema_version >= 2)
+            .unwrap_or(false)
+            && manifest_app.is_some();
+        let effective: Option<HookSet> = if use_snapshot_behavior {
+            Some(
+                manifest_app
+                    .as_ref()
+                    .and_then(|m| m.restore_hooks.clone())
+                    .unwrap_or_default(),
+            )
+        } else {
+            plugin.map(|p| effective_hooks(p, &app_override))
+        };
+        let restore_spec: Option<RestoreSpec> = if use_snapshot_behavior {
+            manifest_app.as_ref().and_then(|m| m.restore.clone())
+        } else {
+            plugin.and_then(|p| p.restore.clone())
+        };
+        if use_snapshot_behavior {
+            log.info("using restore hooks/command recorded in the snapshot manifest");
+        }
         let container_id = discover_container_id(self, &req.app).await;
 
         let app_stage = root.join("apps").join(&req.app);
@@ -485,25 +578,24 @@ impl Engine {
             format!("restored {} file(s) ({} bytes) for app '{}'", restored, bytes, req.app),
         );
 
-        // Optional plugin-supplied restore command.
-        if let Some(plugin) = plugin {
-            if let Some(restore_spec) = &plugin.restore {
-                check_cancel(token)?;
-                let outcome = self
-                    .hooks
-                    .run(&restore_spec.to_hook_spec(), &env("restore"), log)
-                    .await?;
-                let ok = outcome.success;
-                let detail = outcome
-                    .detail
-                    .clone()
-                    .unwrap_or_else(|| "plugin restore command failed".into());
-                restore_ran = true;
-                hook_outcomes.push(outcome);
-                if !ok {
-                    let _ = std::fs::remove_dir_all(&staging);
-                    return Err(BmsError::PostHookFailed { app: req.app.clone(), detail });
-                }
+        // Optional plugin-supplied restore command (recorded in the snapshot
+        // for schema >= 2, otherwise taken from the current plugin).
+        if let Some(restore_spec) = &restore_spec {
+            check_cancel(token)?;
+            let outcome = self
+                .hooks
+                .run(&restore_spec.to_hook_spec(), &env("restore"), log)
+                .await?;
+            let ok = outcome.success;
+            let detail = outcome
+                .detail
+                .clone()
+                .unwrap_or_else(|| "plugin restore command failed".into());
+            restore_ran = true;
+            hook_outcomes.push(outcome);
+            if !ok {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(BmsError::PostHookFailed { app: req.app.clone(), detail });
             }
         }
 
@@ -584,14 +676,35 @@ impl Engine {
             .collect();
 
         let manifest = verify::read_manifest(&root.join("manifest.json"));
-        let plugin_id = manifest
+        let manifest_app = manifest
             .as_ref()
-            .and_then(|m| m.apps.iter().find(|a| a.app_id == req.app))
+            .and_then(|m| m.apps.iter().find(|a| a.app_id == req.app).cloned());
+        let plugin_id = manifest_app
+            .as_ref()
             .map(|a| a.plugin.clone())
             .unwrap_or_else(|| req.app.clone());
         let plugin = plugins.get(&plugin_id);
         let app_override = self.config().apps.get(&req.app).cloned().unwrap_or_default();
-        let effective = plugin.map(|p| effective_hooks(p, &app_override));
+        let use_snapshot_behavior = manifest
+            .as_ref()
+            .map(|m| m.schema_version >= 2)
+            .unwrap_or(false)
+            && manifest_app.is_some();
+        let effective: Option<HookSet> = if use_snapshot_behavior {
+            Some(
+                manifest_app
+                    .as_ref()
+                    .and_then(|m| m.restore_hooks.clone())
+                    .unwrap_or_default(),
+            )
+        } else {
+            plugin.map(|p| effective_hooks(p, &app_override))
+        };
+        let restore_spec: Option<RestoreSpec> = if use_snapshot_behavior {
+            manifest_app.as_ref().and_then(|m| m.restore.clone())
+        } else {
+            plugin.and_then(|p| p.restore.clone())
+        };
 
         let plan = RestorePlan {
             run_id: req.run_id.clone(),
@@ -603,11 +716,9 @@ impl Engine {
                 .as_ref()
                 .map(|h| h.pre_restore.iter().map(|h| h.describe()).collect())
                 .unwrap_or_default(),
-            restore_command: plugin
-                .and_then(|p| p.restore.as_ref())
-                .map(|r| r.command.clone()),
-            restore_command_context: plugin
-                .and_then(|p| p.restore.as_ref())
+            restore_command: restore_spec.as_ref().map(|r| r.command.clone()),
+            restore_command_context: restore_spec
+                .as_ref()
                 .map(|r| r.context.as_str().to_string()),
             post_restore: effective
                 .as_ref()
@@ -707,7 +818,7 @@ fn plan_app(app: &ResolvedApp) -> PlanApp {
     PlanApp {
         app_id: app.app_id.clone(),
         plugin: app.plugin.id.clone(),
-        plugin_version: app.plugin.version.clone(),
+        plugin_version: Some(app.plugin.version.clone()),
         entity: app.entity.as_ref().map(|e| PlannedEntity {
             runtime: e.runtime,
             id: e.id.clone(),
@@ -717,6 +828,7 @@ fn plan_app(app: &ResolvedApp) -> PlanApp {
         include_paths: app.include_paths.clone(),
         exclude_paths: app.exclude_paths.clone(),
         using_fallback: app.using_fallback,
+        upgrade: app.upgrade.clone(),
         pre_backup: app.hooks.pre_backup.iter().map(|h| h.describe()).collect(),
         post_backup: app.hooks.post_backup.iter().map(|h| h.describe()).collect(),
         restore_command: app.plugin.restore.as_ref().map(|r| r.command.clone()),
@@ -735,6 +847,9 @@ pub struct BackupRequest {
     pub target: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// Proceed despite unaccepted breaking plugin upgrades.
+    #[serde(default)]
+    pub accept_plugin_upgrade: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -782,6 +897,8 @@ pub struct PlanApp {
     pub exclude_paths: Vec<PathBuf>,
     #[serde(default)]
     pub using_fallback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<PluginUpgrade>,
     pub pre_backup: Vec<String>,
     pub post_backup: Vec<String>,
     #[serde(default)]
@@ -900,6 +1017,7 @@ mod tests {
             exclude_paths: Vec::new(),
             hooks,
             using_fallback: false,
+            upgrade: None,
         };
         let plan = plan_app(&app);
         assert_eq!(plan.plugin, "postgres");

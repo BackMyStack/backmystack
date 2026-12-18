@@ -249,6 +249,64 @@ fn backup_and_restore_round_trip() {
 }
 
 #[test]
+fn breaking_plugin_upgrade_requires_acceptance_and_old_snapshots_keep_restore_behavior() {
+    let env = Env::new();
+    let target = env.dir.path().join("backups");
+    let src = env.dir.path().join("source");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("file.txt"), b"v1").unwrap();
+    env.write_target_config(
+        &target,
+        &format!(
+            "apps:\n  demo:\n    plugin: demo\n    include_paths:\n      - {}\n",
+            src.display()
+        ),
+    );
+
+    // First backup with plugin v0.1.0 (from Env::new manifest).
+    let (backup, code) = env.run_json(&["backup"]);
+    assert_eq!(code, 0, "backup failed: {backup}");
+    let snap1 = backup["snapshot"]["snapshot_id"].as_str().unwrap().to_string();
+
+    // Breaking plugin upgrade: major bump with an upgrade note and a restore
+    // command that would fail if used for the old snapshot.
+    fs::write(
+        env.config_dir().join("plugins/demo/plugin.yaml"),
+        r#"api_version: v1
+id: demo
+name: Demo App
+version: 2.0.0
+upgrade_notes:
+  "2.0.0": "restore command changed"
+matchers: {}
+include_paths:
+  - /data
+restore:
+  context: host
+  command:
+    - sh
+    - -c
+    - exit 1
+"#,
+    )
+    .unwrap();
+
+    // Backup is gated until the user accepts the breaking upgrade.
+    let output = env.cmd().args(["backup", "--json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(8));
+
+    // Accept via CLI flag, then backup succeeds and records v2.
+    let (backup2, code) = env.run_json(&["backup", "--accept-plugin-upgrade"]);
+    assert_eq!(code, 0, "accepted backup failed: {backup2}");
+
+    // Restoring the OLD snapshot uses its recorded restore behavior (v0.1.0
+    // `echo restored`), not the broken v2 command.
+    let (restored, code) = env.run_json(&["restore", "demo", "--snapshot", &snap1, "--yes"]);
+    assert_eq!(code, 0, "old snapshot restore failed: {restored}");
+    assert_eq!(restored["restore_command_ran"], true);
+}
+
+#[test]
 fn restore_detects_tampered_snapshot() {
     let env = Env::new();
     let target = env.dir.path().join("backups");

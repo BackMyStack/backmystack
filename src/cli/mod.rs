@@ -102,6 +102,9 @@ pub struct BackupArgs {
     /// Preview apps, hooks, paths and target without writing anything.
     #[arg(long)]
     pub dry_run: bool,
+    /// Proceed despite breaking plugin upgrades (otherwise exit 8 until accepted).
+    #[arg(long)]
+    pub accept_plugin_upgrade: bool,
 }
 
 #[derive(Args, Debug)]
@@ -274,6 +277,7 @@ fn command_to_action(cmd: &Commands) -> Result<(&'static str, Value)> {
                 "apps": args.apps,
                 "target": args.target,
                 "dry_run": args.dry_run,
+                "accept_plugin_upgrade": args.accept_plugin_upgrade,
             }),
         )),
         Commands::Restore(args) => {

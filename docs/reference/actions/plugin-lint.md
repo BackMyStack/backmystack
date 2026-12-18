@@ -30,6 +30,7 @@ None.
 | 5 | sync failed |
 | 6 | post-hook failed (snapshot preserved) |
 | 7 | checksum verification failed |
+| 8 | plugin upgrade requires confirmation |
 | 130 | run aborted |
 
 ## Sample dry-run render

@@ -40,6 +40,7 @@ bms serve [--bind 127.0.0.1] [--port 8787]
 | 5 | sync failed |
 | 6 | post-hook failed (snapshot preserved) |
 | 7 | checksum verification failed |
+| 8 | plugin upgrade requires confirmation (breaking major bump) |
 | 130 | run aborted |
 
 ## Config (`~/.config/backmystack/config.yaml`)
@@ -84,12 +85,40 @@ Environment overrides (useful for tests/containers):
 `BACKMYSTACK_CONFIG_DIR`, `BACKMYSTACK_STATE_DIR`, `BACKMYSTACK_DOCKER_SOCKET`,
 `BACKMYSTACK_LOG`.
 
-Targets are **restic** repositories: a local path or an `rclone:` remote URI.
-Repositories are initialized automatically on first backup, and an optional
-`retention` policy runs `restic forget --host <host_id> --keep-* --prune` after
-each successful push. The `SyncBackend` trait in `src/sync/` stays modular so
-future backends can be added (legacy `rsync`/`rclone` kinds remain accepted in
-config for compatibility).
+Targets are **restic** repositories. Supported repo URIs include local paths,
+`rclone:` remotes, and restic's native cloud backends (`s3:`, `b2:`, `rest:`,
+`sftp:`, ...). Repositories are initialized automatically on first backup.
+
+Per-target restic options:
+
+```yaml
+targets:
+  s3:
+    path: s3:https://s3.amazonaws.com/bucket/bms
+    options:
+      password_file: ~/.config/backmystack/restic.pw  # or password_env: RESTIC_PASSWORD
+      cache_dir: ~/.cache/restic
+      compression: max                                 # auto | off | max
+    env:
+      AWS_ACCESS_KEY_ID: ...
+      AWS_SECRET_ACCESS_KEY: ...
+    retention:                 # optional; falls back to default_retention
+      keep_last: 3
+      keep_daily: 7
+      keep_weekly: 4
+      keep_monthly: 6
+      prune: true
+default_retention:             # global default retention (Settings > Configure retention defaults)
+  keep_daily: 7
+  keep_weekly: 4
+  prune: true
+```
+
+Retention runs `restic forget --host <host_id> --keep-* --prune` after each
+successful push; targets with no `retention` use `default_retention`. The
+`SyncBackend` trait in `src/sync/` (registered via `sync::builtin_backends()`)
+stays modular so future backends can be added (legacy `rsync`/`rclone` kinds
+remain accepted in config for compatibility).
 
 ## Snapshots
 
@@ -167,6 +196,32 @@ apps:
 - Web UI row expander: **Edit app** edits plugin pin, entity and
   include/exclude overrides (empty fields inherit defaults); **Remove app** sends
   the entity back to Discover.
+
+### Plugin versioning and breaking upgrades
+
+- Plugin `version` is `major[.minor[.patch]]` (default `1.0.0`).
+  **Minor/patch changes must stay backwards compatible** and apply automatically
+  (added include/exclude paths, new optional preset options, etc.).
+- **Major bumps are breaking** and must ship `upgrade_notes`:
+
+```yaml
+version: 2.0.0
+upgrade_notes:
+  "2.0.0": "dump file renamed to dump.sql; review hook_options"
+```
+
+- After a successful backup, bms records the plugin version per app
+  (`~/.local/state/backmystack/plugin_versions.json`). When the resolved plugin
+  major version is newer, the app is flagged **upgrade needed**: backups exit
+  with code 8 until the user accepts (`bms backup --accept-plugin-upgrade`, or
+  the **Accept vX** button in the app row expander in the web UI, which stores
+  `apps.<id>.plugin_version`). Dry-runs still show the plan and the upgrade note.
+- Snapshots record the effective restore hooks and restore command
+  (`manifest.json` schema_version 2), and `bms restore` prefers the snapshot's
+  recorded behavior, so old snapshots keep restoring exactly as they were taken
+  even after a plugin's restore command changes.
+- `bms plugin lint` warns when a local override is older than the embedded
+  built-in or when two plugins declare overlapping matchers.
 
 ## Run as a service (unattended scheduler + web UI)
 

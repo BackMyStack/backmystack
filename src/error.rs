@@ -17,6 +17,13 @@ pub enum BmsError {
     PostHookFailed { app: String, detail: String },
     #[error("checksum verification failed: {0}")]
     VerificationFailed(String),
+    #[error("plugin upgrade requires confirmation for {app}: v{from} -> v{to} ({note})")]
+    PluginUpgradeRequired {
+        app: String,
+        from: String,
+        to: String,
+        note: String,
+    },
     #[error("run aborted: {0}")]
     Aborted(String),
     #[error(transparent)]
@@ -33,6 +40,7 @@ impl BmsError {
             Self::SyncFailed(_) => 5,
             Self::PostHookFailed { .. } => 6,
             Self::VerificationFailed(_) => 7,
+            Self::PluginUpgradeRequired { .. } => 8,
             Self::Aborted(_) => 130,
             Self::Io(_) => 1,
         }
@@ -60,6 +68,16 @@ mod tests {
             6
         );
         assert_eq!(BmsError::VerificationFailed("x".into()).exit_code(), 7);
+        assert_eq!(
+            BmsError::PluginUpgradeRequired {
+                app: "a".into(),
+                from: "1.0.0".into(),
+                to: "2.0.0".into(),
+                note: "n".into()
+            }
+            .exit_code(),
+            8
+        );
         assert_eq!(BmsError::Aborted("x".into()).exit_code(), 130);
     }
 }

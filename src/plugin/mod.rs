@@ -2,6 +2,7 @@
 
 pub mod effective;
 pub mod presets;
+pub mod versioning;
 
 use crate::config::{config_dir, expand_tilde};
 use crate::error::{BmsError, Result};
@@ -21,16 +22,66 @@ pub const BUILTIN_PLUGINS: &[(&str, &str)] = &[
     ("docker-generic", include_str!("../../plugins/docker-generic/plugin.yaml")),
 ];
 
+pub fn default_plugin_version() -> String {
+    "1.0.0".to_string()
+}
+
+/// Parse the major component of a plugin version (`2.1.0` -> 2). Invalid or
+/// empty versions are treated as major 0.
+pub fn plugin_major(version: &str) -> u32 {
+    version
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(0)
+}
+
+/// Whether `version` looks like `major[.minor[.patch]]`.
+pub fn is_valid_version(version: &str) -> bool {
+    let v = version.trim();
+    !v.is_empty()
+        && v.split('.').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+        && v.split('.').count() <= 3
+}
+
+impl PluginManifest {
+    /// Breaking-upgrade note for moving from `from` to `to`, if the plugin
+    /// declared one (exact version, major version, or any key with that major).
+    pub fn upgrade_note(&self, from: &str, to: &str) -> Option<String> {
+        if plugin_major(to) <= plugin_major(from) {
+            return None;
+        }
+        if let Some(note) = self.upgrade_notes.get(to) {
+            return Some(note.clone());
+        }
+        let major = plugin_major(to).to_string();
+        if let Some(note) = self.upgrade_notes.get(&major) {
+            return Some(note.clone());
+        }
+        self.upgrade_notes
+            .iter()
+            .find(|(k, _)| plugin_major(k) == plugin_major(to))
+            .map(|(_, v)| v.clone())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
 pub struct PluginManifest {
     pub api_version: String,
     pub id: String,
     pub name: String,
-    /// Optional plugin definition version (defaults to "0.1.0").
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<String>,
+    /// Plugin recipe version (semver-ish `major[.minor[.patch]]`). Minor/patch
+    /// changes must stay backwards compatible; major bumps require user
+    /// confirmation and should carry an `upgrade_notes` entry.
+    #[serde(default = "default_plugin_version")]
+    pub version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Notes for breaking upgrades, keyed by target version (e.g. "2.0.0" or
+    /// "2"). Shown to the user when an existing app crosses a major bump.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub upgrade_notes: BTreeMap<String, String>,
     pub matchers: Matchers,
     pub include_paths: Vec<PathBuf>,
     #[serde(default)]
@@ -262,6 +313,29 @@ pub fn validate_manifest(m: &PluginManifest) -> Vec<LintIssue> {
     if m.name.trim().is_empty() {
         push(Severity::Error, "name must not be empty".into());
     }
+    if !is_valid_version(&m.version) {
+        push(
+            Severity::Error,
+            format!(
+                "version '{}' must look like major[.minor[.patch]] (e.g. 1.0.0)",
+                m.version
+            ),
+        );
+    }
+    for (ver, note) in &m.upgrade_notes {
+        if !is_valid_version(ver) {
+            push(
+                Severity::Warning,
+                format!("upgrade_notes key '{ver}' is not a version (use e.g. \"2.0.0\" or \"2\")"),
+            );
+        }
+        if note.trim().is_empty() {
+            push(
+                Severity::Error,
+                format!("upgrade_notes['{ver}'] must describe the breaking change"),
+            );
+        }
+    }
     if m.include_paths.is_empty() {
         push(Severity::Error, "include_paths must contain at least one path (or \"*\")".into());
     }
@@ -469,12 +543,36 @@ impl PluginRegistry {
 
     /// Lint all loaded plugins, including cross-plugin matcher overlap warnings.
     pub fn lint_all(&self) -> Vec<LintReport> {
+        let builtin_versions: BTreeMap<String, String> = BUILTIN_PLUGINS
+            .iter()
+            .filter_map(|(_, yaml)| parse_manifest(yaml).ok())
+            .map(|m| (m.id.clone(), m.version.clone()))
+            .collect();
         let mut reports: Vec<LintReport> = self
             .plugins
             .values()
-            .map(|m| LintReport {
-                plugin: Some(m.id.clone()),
-                issues: validate_manifest(m),
+            .map(|m| {
+                let mut issues = validate_manifest(m);
+                if let Some(source) = self.sources.get(&m.id) {
+                    if let Some(builtin_ver) = builtin_versions.get(&m.id) {
+                        if plugin_major(&m.version) < plugin_major(builtin_ver) {
+                            issues.push(LintIssue {
+                                severity: Severity::Warning,
+                                message: format!(
+                                    "override at {} has version {} which is older than embedded built-in {}; new defaults will not apply",
+                                    source.display(),
+                                    m.version,
+                                    builtin_ver
+                                ),
+                                plugin: Some(m.id.clone()),
+                            });
+                        }
+                    }
+                }
+                LintReport {
+                    plugin: Some(m.id.clone()),
+                    issues,
+                }
             })
             .collect();
 
@@ -642,6 +740,47 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.severity == Severity::Warning && i.message.contains("also declared by")));
+    }
+
+    #[test]
+    fn version_helpers_and_upgrade_notes() {
+        assert_eq!(plugin_major("2.1.3"), 2);
+        assert_eq!(plugin_major("bad"), 0);
+        assert!(is_valid_version("1.0.0"));
+        assert!(!is_valid_version("v1"));
+        let m = parse_manifest(
+            r#"api_version: v1
+id: upd
+name: Upd
+version: 2.0.0
+upgrade_notes:
+  "2.0.0": "dump renamed to dump.sql"
+matchers: {}
+include_paths: ["/data"]
+"#,
+        )
+        .unwrap();
+        assert!(m.upgrade_note("1.9.0", "2.0.0").unwrap().contains("dump renamed"));
+        assert!(m.upgrade_note("2.0.0", "2.1.0").is_none());
+        assert!(m.upgrade_note("2.0.0", "3.0.0").is_none());
+    }
+
+    #[test]
+    fn older_override_warns_against_embedded_builtin() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("postgres")).unwrap();
+        std::fs::write(
+            dir.path().join("postgres/plugin.yaml"),
+            "api_version: v1\nid: postgres\nname: Old Pg\nversion: 0.9.0\nmatchers:\n  images: [postgres]\ninclude_paths: [/var/lib/postgresql]\n",
+        )
+        .unwrap();
+        let reg = PluginRegistry::load_from_dirs(&[dir.path().to_path_buf()]).unwrap();
+        let reports = reg.lint_all();
+        let pg = reports.iter().find(|r| r.plugin.as_deref() == Some("postgres")).unwrap();
+        assert!(pg
+            .issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("older than embedded")));
     }
 
     #[test]

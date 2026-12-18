@@ -110,14 +110,20 @@
           </div>
         </div>
         <p class="hint">
-          Targets are <strong>restic</strong> repositories: a local repo path (e.g. <code>/srv/backups/bms</code>)
-          or an rclone-backed remote (<code>rclone:remote:bms</code>). The repo is initialized automatically on
-          first backup. The <strong>default target</strong> (★) is used by "Back up now" and schedules without an
-          explicit target. Set the password env variable for the bms service (or add
-          <code>password_file</code> in advanced config); retention runs <code>restic forget --prune</code>
-          after each successful backup (e.g. <code>daily=7, weekly=4, monthly=6</code>).
+          Targets are <strong>restic</strong> repositories. Pick a storage preset (local disk, S3 / S3-compatible,
+          Backblaze B2, rclone remote, REST server, SFTP) or enter any restic repo URI. Repositories are
+          initialized automatically on first backup. Cloud credentials and restic extras (password env/file,
+          cache dir, compression) are configurable per target below. The <strong>default target</strong> (★)
+          is used by "Back up now" and schedules without an explicit target.
         </p>
         <div id="targets-list"></div>
+        <div class="retention-bar">
+          <div>
+            <span class="meta">Default retention (targets without their own policy):</span>
+            <span id="default-retention-summary">not configured</span>
+          </div>
+          <button id="retention-config-btn">Configure retention defaults</button>
+        </div>
         <div class="actions-inline">
           <span id="targets-status" class="meta"></span>
         </div>
@@ -209,6 +215,35 @@
             <button id="add-back-to-picker2">← Back</button>
             <span id="add-plugin-status" class="meta"></span>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Retention defaults modal -->
+  <div id="modal-retention" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Default retention policy</h3>
+        <button class="modal-close" data-close="modal-retention">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">
+          Applied to targets that do not set their own retention, via
+          <code>restic forget --host &lt;host&gt; --keep-* --prune</code> after each successful backup. Leave a
+          field empty to disable that rule.
+        </p>
+        <div class="form-grid">
+          <div><label for="ret-last">Keep last</label><input id="ret-last" type="number" min="0" placeholder="e.g. 3" /></div>
+          <div><label for="ret-daily">Keep daily</label><input id="ret-daily" type="number" min="0" placeholder="e.g. 7" /></div>
+          <div><label for="ret-weekly">Keep weekly</label><input id="ret-weekly" type="number" min="0" placeholder="e.g. 4" /></div>
+          <div><label for="ret-monthly">Keep monthly</label><input id="ret-monthly" type="number" min="0" placeholder="e.g. 6" /></div>
+        </div>
+        <label class="check"><input type="checkbox" id="ret-prune" checked /> Prune unreferenced data after forget</label>
+        <div class="actions-inline">
+          <button id="retention-save" class="primary">Save defaults</button>
+          <button class="modal-close" data-close="modal-retention">Cancel</button>
+          <span id="retention-status" class="meta"></span>
         </div>
       </div>
     </div>
