@@ -35,8 +35,10 @@ bms restore <app> --yes
 # 6. Plugins
 bms plugin list
 bms plugin lint
-# 7. Web view (full peer to the CLI)
+# 7. Web view + in-app scheduler
 bms serve --port 8787
+# ...or run it unattended as an OS service (systemd/launchd/Task Scheduler)
+bms service install
 ```
 
 ## Configuration (`~/.config/backmystack/config.yaml`)

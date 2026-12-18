@@ -60,6 +60,36 @@ pub enum Commands {
     },
     /// Serve the single-page web view (a full peer to the CLI).
     Serve(ServeArgs),
+    /// Install/uninstall backmystack as an OS service (systemd/launchd/Task Scheduler).
+    Service {
+        #[command(subcommand)]
+        cmd: ServiceCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ServiceCmd {
+    /// Write the OS service definition, enable and start it.
+    Install(ServiceArgs),
+    /// Print the generated service definition without installing.
+    Print(ServiceArgs),
+    /// Show the service status.
+    Status,
+    /// Stop, disable and remove the service definition.
+    Uninstall,
+}
+
+#[derive(Args, Debug)]
+pub struct ServiceArgs {
+    /// Bind address for `bms serve`.
+    #[arg(long, default_value = "127.0.0.1")]
+    pub bind: String,
+    /// TCP port for `bms serve`.
+    #[arg(long, default_value_t = 8787)]
+    pub port: u16,
+    /// Write the definition but do not enable/start it.
+    #[arg(long)]
+    pub no_start: bool,
 }
 
 #[derive(Args, Debug)]
@@ -153,6 +183,24 @@ pub async fn run() -> ExitCode {
             return ExitCode::from(e.exit_code());
         }
     };
+
+    if let Commands::Service { cmd } = &cli.command {
+        let result = match cmd {
+            ServiceCmd::Install(args) => crate::service::resolved_binary()
+                .and_then(|bin| crate::service::install(&bin, &args.bind, args.port, args.no_start)),
+            ServiceCmd::Print(args) => crate::service::resolved_binary()
+                .and_then(|bin| crate::service::print(&bin, &args.bind, args.port)),
+            ServiceCmd::Status => crate::service::status(),
+            ServiceCmd::Uninstall => crate::service::uninstall(),
+        };
+        return match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(e.exit_code())
+            }
+        };
+    }
 
     if let Commands::Serve(args) = &cli.command {
         return match crate::web::serve(service, &args.bind, args.port).await {
@@ -280,6 +328,7 @@ fn command_to_action(cmd: &Commands) -> Result<(&'static str, Value)> {
             )),
         },
         Commands::Serve(_) => Err(BmsError::Config("serve is not an action".into())),
+        Commands::Service { .. } => Err(BmsError::Config("service is not an action".into())),
     }
 }
 

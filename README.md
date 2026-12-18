@@ -125,6 +125,27 @@ During `bms restore`, data files are copied back first, then the plugin's
 `restore` command runs (if declared), then `post_restore` hooks rehydrate
 databases/services.
 
+## Run as a service (unattended scheduler + web UI)
+
+`bms serve` hosts the web UI and the in-app scheduler, so it should run under an
+OS supervisor:
+
+```sh
+bms service print              # show the generated unit/plist/task
+bms service install            # write definition + enable + start
+bms service install --no-start # write only
+bms service status
+bms service uninstall
+```
+
+- **Linux**: systemd user unit `~/.config/systemd/user/backmystack.service`
+  (`systemctl --user status backmystack`, logs: `journalctl --user -u backmystack -f`).
+  Run `sudo loginctl enable-linger $USER` so it keeps running after logout.
+- **macOS**: LaunchAgent `~/Library/LaunchAgents/com.backmystack.serve.plist`
+  (logs: `~/Library/Logs/backmystack.log`).
+- **Windows**: Scheduled Task `BackMyStack` at logon (`schtasks /Query /TN BackMyStack /V`).
+- Options: `--bind 127.0.0.1 --port 8787`.
+
 ## Scheduling (in-app, `bms serve`)
 
 `bms serve` runs a tokio scheduler loop (cron expressions via `croner`, local
