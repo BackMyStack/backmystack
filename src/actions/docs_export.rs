@@ -83,7 +83,9 @@ export default defineConfig({
   base: process.env.DOCS_BASE || '/',
   title: 'BackMyStack',
   description: 'Unified backup CLI and web view (bms)',
+  head: [['link', { rel: 'icon', type: 'image/svg+xml', href: '/bms-logo.svg' }]],
   themeConfig: {
+    logo: '/bms-logo.svg',
     nav: [
       { text: 'Guide', link: '/' },
       { text: 'CLI Reference', link: '/cli' },

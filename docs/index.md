@@ -3,6 +3,9 @@ layout: home
 title: BackMyStack
 hero:
   name: BackMyStack
+  image:
+    src: /bms-logo.svg
+    alt: BackMyStack bms logo
   text: One backup tool for your self-hosted stack
   tagline: Plugin-driven backups and restores for self hosted apps like Jellyfin, Immich, Vaultwarden, Nextcloud etc
 ---
