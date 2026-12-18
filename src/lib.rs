@@ -8,6 +8,7 @@ pub mod engine;
 pub mod error;
 pub mod hooks;
 pub mod plugin;
+pub mod scheduler;
 pub mod state;
 pub mod sync;
 pub mod web;

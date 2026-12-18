@@ -401,6 +401,83 @@ fn to_sse_event(ev: &RunEvent) -> Event {
     Event::default().event("run-event").data(data)
 }
 
+fn write_config(service: &ActionService, cfg: Config) -> ApiResult<()> {
+    cfg.validate()?;
+    let yaml = cfg.to_yaml()?;
+    let path = Config::path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &yaml)?;
+    service.engine.replace_config(cfg);
+    Ok(())
+}
+
+fn schedule_snapshot(service: &ActionService) -> Value {
+    serde_json::to_value(service.scheduler.snapshot(service))
+        .unwrap_or_else(|_| json!({"active": false, "started": false, "schedules": []}))
+}
+
+pub async fn list_schedules(State(service): State<Arc<ActionService>>) -> Json<Value> {
+    Json(schedule_snapshot(&service))
+}
+
+pub async fn put_schedule(
+    State(service): State<Arc<ActionService>>,
+    Path(name): Path<String>,
+    Json(body): Json<crate::config::ScheduleConfig>,
+) -> ApiResult<Json<Value>> {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return Err(ApiError(BmsError::Config(
+            "schedule name must be a lowercase slug (a-z, 0-9, '-', '_')".into(),
+        )));
+    }
+    crate::scheduler::parse_cron(&body.cron)
+        .map_err(|e| ApiError(BmsError::Config(format!("schedule '{name}': {e}"))))?;
+    let mut cfg = service.engine.config();
+    cfg.schedules.insert(name.clone(), body);
+    write_config(&service, cfg)?;
+    Ok(Json(schedule_snapshot(&service)))
+}
+
+pub async fn delete_schedule(
+    State(service): State<Arc<ActionService>>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let mut cfg = service.engine.config();
+    if cfg.schedules.remove(&name).is_none() {
+        return Err(ApiError(BmsError::Config(format!(
+            "schedule '{name}' not found"
+        ))));
+    }
+    write_config(&service, cfg)?;
+    Ok(Json(schedule_snapshot(&service)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToggleScheduleRequest {
+    pub enabled: bool,
+}
+
+pub async fn toggle_schedule(
+    State(service): State<Arc<ActionService>>,
+    Path(name): Path<String>,
+    Json(body): Json<ToggleScheduleRequest>,
+) -> ApiResult<Json<Value>> {
+    let mut cfg = service.engine.config();
+    let entry = cfg
+        .schedules
+        .get_mut(&name)
+        .ok_or_else(|| ApiError(BmsError::Config(format!("schedule '{name}' not found"))))?;
+    entry.enabled = body.enabled;
+    write_config(&service, cfg)?;
+    Ok(Json(schedule_snapshot(&service)))
+}
+
 pub async fn list_plugins(State(service): State<Arc<ActionService>>) -> Json<Value> {
     let registry = service.engine.plugins();
     let plugins: Vec<Value> = registry

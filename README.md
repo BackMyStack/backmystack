@@ -65,6 +65,14 @@ apps:
 plugin_dirs: []
 docker_socket: /var/run/docker.sock
 env: {}
+schedules:
+  nightly:
+    cron: "30 2 * * *"     # local time; 5-field, or 6-field with seconds
+    apps: [immich, postgres]   # empty = all resolved apps
+    target: nas
+    enabled: true
+    catch_up: true          # fire once on startup if an occurrence was missed
+    dry_run: false
 ```
 
 Environment overrides (useful for tests/containers):
@@ -116,6 +124,24 @@ restore:
 During `bms restore`, data files are copied back first, then the plugin's
 `restore` command runs (if declared), then `post_restore` hooks rehydrate
 databases/services.
+
+## Scheduling (in-app, `bms serve`)
+
+`bms serve` runs a tokio scheduler loop (cron expressions via `croner`, local
+timezone, persisted fire state at `~/.local/state/backmystack/scheduler.json`):
+
+- Schedules are defined under `schedules:` in `config.yaml`, or per app via the
+  🕒 schedule button on each Applications row in the web view (modal supports
+  presets, custom cron, target, enabled/catch-up/dry-run, run-now, delete).
+- Leader lock (`locks/scheduler.lock`) ensures only one `bms serve` schedules;
+  other instances report “scheduler inactive” without double-running.
+- Missed occurrences: if the daemon was down across a scheduled time, a
+  schedule with `catch_up: true` fires once on startup; otherwise it is skipped
+  and counted in `skipped_missed`.
+- Fired schedules launch the normal `backup.run` action, so runs show up in
+  Recent runs/activity, respect per-target locks, and can be aborted.
+- API: `GET /api/v1/schedules`, `PUT/DELETE /api/v1/schedules/<name>`,
+  `POST /api/v1/schedules/<name>/toggle`.
 
 ## Web view (`bms serve`)
 

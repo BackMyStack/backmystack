@@ -10,6 +10,9 @@ const el = (tag, cls, text) => {
 
 const state = {
   overview: null,
+  schedules: { active: false, started: false, error: null, schedules: [] },
+  scheduleApp: null,
+  editingSchedule: null,
   restoreApp: null,
   editingPlugin: null,
   activityRun: null,
@@ -142,7 +145,12 @@ function hideModal(id) {
 // ---------- overview ----------
 async function loadOverview() {
   try {
-    state.overview = await api("/api/v1/overview");
+    const [overview, schedules] = await Promise.all([
+      api("/api/v1/overview"),
+      api("/api/v1/schedules").catch(() => state.schedules),
+    ]);
+    state.overview = overview;
+    state.schedules = schedules;
     renderAll();
   } catch (e) {
     toast(`Failed to load overview: ${e.message}`, "err");
@@ -261,6 +269,27 @@ function renderApps(ov) {
     tdBackup.appendChild(backupBtn);
     tr.appendChild(tdBackup);
 
+    // Schedule icon
+    const appSchedules = (state.schedules?.schedules || []).filter(
+      (sc) => (sc.apps || []).includes(app.app_id) || (sc.apps || []).length === 0
+    );
+    const tdSchedule = el("td", "col-action");
+    const schedBtn = el("button", "schedule-btn" + (appSchedules.length ? " has-schedule" : ""), "🕒");
+    const enabledScheds = appSchedules.filter((sc) => sc.enabled);
+    const nextSched = enabledScheds
+      .map((sc) => sc.next_run)
+      .filter(Boolean)
+      .sort()[0];
+    schedBtn.title = appSchedules.length
+      ? `Schedule (${enabledScheds.length} active${nextSched ? `, next ${relativeTime(nextSched)}` : ""})`
+      : "Add a schedule for this app";
+    if (appSchedules.length) {
+      schedBtn.appendChild(el("span", "schedule-dot", String(appSchedules.length)));
+    }
+    schedBtn.addEventListener("click", () => openScheduleModal(app));
+    tdSchedule.appendChild(schedBtn);
+    tr.appendChild(tdSchedule);
+
     // Restore / preview
     const tdRestore = el("td", "col-action");
     const actions = el("div", "action-stack");
@@ -288,7 +317,7 @@ function renderApps(ov) {
     const expandRow = document.createElement("tr");
     expandRow.className = "expand-row hidden";
     const expandTd = document.createElement("td");
-    expandTd.colSpan = 7;
+    expandTd.colSpan = 8;
     const expandInner = el("div", "expand-inner");
     const info = el("div", "expand-info");
     info.appendChild(el("span", null, `plugin ${app.plugin}${app.plugin_version ? ` v${app.plugin_version}` : ""}`));
@@ -490,6 +519,218 @@ async function createCustomPlugin() {
     toast(`Saved ${res.saved}`);
     await loadOverview();
     showAddAppConfig(id);
+  } catch (e) {
+    status.textContent = `error: ${e.message}`;
+  }
+}
+
+// ---------- schedule modal ----------
+async function fetchSchedules() {
+  try {
+    state.schedules = await api("/api/v1/schedules");
+  } catch {
+    /* keep previous */
+  }
+  return state.schedules;
+}
+
+async function openScheduleModal(app) {
+  state.scheduleApp = app.app_id;
+  state.editingSchedule = null;
+  $("#schedule-app-name").textContent = `· ${app.app_id}`;
+  resetScheduleForm(app.app_id);
+  await fetchSchedules();
+  renderScheduleModal();
+  showModal("modal-schedule");
+}
+
+function schedulePresets() {
+  return Array.from($("#schedule-preset").options).map((o) => o.value);
+}
+
+function resetScheduleForm(appId) {
+  state.editingSchedule = null;
+  const nameInput = $("#schedule-name");
+  nameInput.readOnly = false;
+  nameInput.value = appId ? `${appId}-nightly` : "";
+  $("#schedule-preset").value = "30 2 * * *";
+  $("#schedule-cron").value = "30 2 * * *";
+  $("#schedule-enabled").checked = true;
+  $("#schedule-catchup").checked = true;
+  $("#schedule-dryrun").checked = false;
+  const sel = $("#schedule-target");
+  sel.innerHTML = "";
+  const defOpt = el("option", null, "Default target");
+  defOpt.value = "";
+  sel.appendChild(defOpt);
+  for (const t of state.overview?.targets || []) {
+    const opt = el("option", null, `${t.name} (${t.kind})` + (t.default ? " · default" : ""));
+    opt.value = t.name;
+    sel.appendChild(opt);
+  }
+  $("#schedule-form-title").textContent = "Add schedule";
+  $("#schedule-reset").classList.add("hidden");
+  $("#schedule-form-status").textContent = "";
+  $("#schedule-save").textContent = "Save schedule";
+}
+
+function renderScheduleModal() {
+  const appId = state.scheduleApp;
+  const snap = state.schedules || { active: false, schedules: [] };
+  const status = $("#schedule-status");
+  if (snap.active) {
+    status.className = "sched-status";
+    status.textContent = "Scheduler active — schedules fire while this bms serve process is running.";
+  } else if (snap.started && !snap.active) {
+    status.className = "sched-status err";
+    status.textContent = `Scheduler inactive: ${snap.error || "another bms serve holds the leader lock"}`;
+  } else {
+    status.className = "sched-status err";
+    status.textContent = "Scheduler not running (bms serve starts it automatically).";
+  }
+
+  const list = $("#schedule-list");
+  list.innerHTML = "";
+  const relevant = (snap.schedules || []).filter(
+    (sc) => (sc.apps || []).length === 0 || (sc.apps || []).includes(appId)
+  );
+  if (!relevant.length) {
+    const empty = el("div", "empty", "No schedules for this app yet — create one below.");
+    list.appendChild(empty);
+  }
+  for (const sc of relevant) {
+    const row = el("div", "schedule-row");
+    const top = el("div", "top");
+    const isGlobal = (sc.apps || []).length === 0;
+    top.appendChild(el("strong", null, sc.name));
+    top.appendChild(el("span", `badge ${sc.enabled ? "ok" : ""}`, sc.enabled ? "enabled" : "disabled"));
+    if (isGlobal) top.appendChild(el("span", "badge", "all apps"));
+    if (sc.dry_run) top.appendChild(el("span", "badge warn", "dry run"));
+    top.appendChild(el("code", null, sc.cron));
+    row.appendChild(top);
+    if (sc.description) row.appendChild(el("div", "meta", sc.description));
+    const info = el("div", "meta");
+    const bits = [];
+    if (sc.target) bits.push(`target ${sc.target}`);
+    bits.push(sc.enabled && sc.next_run ? `next run ${relativeTime(sc.next_run)} (${new Date(sc.next_run).toLocaleString()})` : "not scheduled");
+    if (sc.last_fired_at) bits.push(`last fired ${relativeTime(sc.last_fired_at)}`);
+    if (sc.skipped_missed) bits.push(`${sc.skipped_missed} missed skipped`);
+    if (sc.error) bits.push(`error: ${sc.error}`);
+    info.textContent = bits.join(" · ");
+    row.appendChild(info);
+
+    const lastLine = el("div", "meta");
+    if (sc.last_run) {
+      lastLine.appendChild(el("span", `badge ${sc.last_run.status}`, sc.last_run.status));
+      lastLine.appendChild(
+        document.createTextNode(` run ${shortId(sc.last_run.run_id)}${sc.last_run.error ? ` · ${sc.last_run.error}` : ""} `)
+      );
+      const viewBtn = el("button", null, "View log");
+      viewBtn.addEventListener("click", () => {
+        hideModal("modal-schedule");
+        openActivity(sc.last_run.run_id, `Schedule · ${sc.name}`);
+      });
+      lastLine.appendChild(viewBtn);
+      row.appendChild(lastLine);
+    }
+
+    const actions = el("div", "actions");
+    const toggleBtn = el("button", null, sc.enabled ? "Disable" : "Enable");
+    toggleBtn.addEventListener("click", async () => {
+      try {
+        state.schedules = await postJson(
+          `/api/v1/schedules/${encodeURIComponent(sc.name)}/toggle`,
+          { enabled: !sc.enabled }
+        );
+        renderScheduleModal();
+        loadOverview();
+      } catch (e) {
+        toast(`Toggle failed: ${e.message}`, "err");
+      }
+    });
+    const editBtn = el("button", null, "Edit");
+    editBtn.addEventListener("click", () => {
+      state.editingSchedule = sc.name;
+      const nameInput = $("#schedule-name");
+      nameInput.value = sc.name;
+      nameInput.readOnly = true;
+      $("#schedule-cron").value = sc.cron;
+      $("#schedule-preset").value = schedulePresets().includes(sc.cron) ? sc.cron : "custom";
+      $("#schedule-target").value = sc.target || "";
+      $("#schedule-enabled").checked = sc.enabled;
+      $("#schedule-catchup").checked = sc.catch_up;
+      $("#schedule-dryrun").checked = sc.dry_run;
+      $("#schedule-form-title").textContent = `Edit schedule · ${sc.name}`;
+      $("#schedule-reset").classList.remove("hidden");
+      $("#schedule-save").textContent = "Update schedule";
+      $("#schedule-form-status").textContent = isGlobal
+        ? "This schedule currently applies to all apps; saving will scope it to this app."
+        : "";
+    });
+    const runBtn = el("button", "primary", "Run now");
+    runBtn.addEventListener("click", () => {
+      hideModal("modal-schedule");
+      startRun(
+        "backup.run",
+        {
+          apps: (sc.apps || []).length ? sc.apps : [appId],
+          target: sc.target || null,
+          dry_run: sc.dry_run,
+        },
+        `Schedule · ${sc.name}`
+      );
+    });
+    const delBtn = el("button", "danger", "Delete");
+    delBtn.addEventListener("click", async () => {
+      try {
+        state.schedules = await api(`/api/v1/schedules/${encodeURIComponent(sc.name)}`, {
+          method: "DELETE",
+        });
+        if (state.editingSchedule === sc.name) resetScheduleForm(appId);
+        toast(`Deleted schedule '${sc.name}'`);
+        renderScheduleModal();
+        loadOverview();
+      } catch (e) {
+        toast(`Delete failed: ${e.message}`, "err");
+      }
+    });
+    actions.appendChild(toggleBtn);
+    actions.appendChild(editBtn);
+    actions.appendChild(runBtn);
+    actions.appendChild(delBtn);
+    row.appendChild(actions);
+    list.appendChild(row);
+  }
+}
+
+async function saveSchedule() {
+  const appId = state.scheduleApp;
+  const status = $("#schedule-form-status");
+  const name = $("#schedule-name").value.trim();
+  if (!/^[a-z0-9_-]+$/.test(name)) {
+    status.textContent = "Schedule name must be a lowercase slug (a-z, 0-9, -, _).";
+    return;
+  }
+  const cron = $("#schedule-cron").value.trim();
+  const payload = {
+    cron,
+    apps: [appId],
+    target: $("#schedule-target").value || null,
+    dry_run: $("#schedule-dryrun").checked,
+    enabled: $("#schedule-enabled").checked,
+    catch_up: $("#schedule-catchup").checked,
+  };
+  status.textContent = "saving…";
+  try {
+    state.schedules = await api(`/api/v1/schedules/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    toast(`Saved schedule '${name}' for ${appId}`);
+    resetScheduleForm(appId);
+    renderScheduleModal();
+    loadOverview();
   } catch (e) {
     status.textContent = `error: ${e.message}`;
   }
@@ -1005,6 +1246,21 @@ function init() {
   $("#add-back-to-picker2").addEventListener("click", () => showAddStep("add-step-plugin"));
   $("#add-app-save").addEventListener("click", saveAddApp);
   $("#add-plugin-create").addEventListener("click", createCustomPlugin);
+  $("#schedule-save").addEventListener("click", saveSchedule);
+  $("#schedule-reset").addEventListener("click", () => {
+    resetScheduleForm(state.scheduleApp);
+    renderScheduleModal();
+  });
+  $("#schedule-preset").addEventListener("change", (ev) => {
+    if (ev.target.value !== "custom") {
+      $("#schedule-cron").value = ev.target.value;
+    }
+  });
+  $("#schedule-cron").addEventListener("input", () => {
+    const value = $("#schedule-cron").value.trim();
+    const preset = $("#schedule-preset");
+    preset.value = schedulePresets().includes(value) ? value : "custom";
+  });
   $("#add-plugin-btn").addEventListener("click", () => openPluginModal(null));
   $("#plugin-save").addEventListener("click", savePlugin);
   $("#config-save").addEventListener("click", saveConfig);

@@ -474,3 +474,34 @@ main {
 }
 .expand-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .expand-info { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
+
+/* ---------- Schedule modal ---------- */
+.sched-status { font-size: 12.5px; color: var(--muted); margin-bottom: 10px; }
+.sched-status.err { color: var(--warn); }
+.schedule-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.schedule-row .top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.schedule-row .grow { flex: 1; min-width: 120px; }
+.schedule-row .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.schedule-row .actions button { padding: 5px 9px; font-size: 12px; }
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0 14px;
+}
+.schedule-btn { padding: 6px 9px; font-size: 12.5px; position: relative; }
+.schedule-btn.has-schedule { border-color: var(--accent); color: var(--accent); }
+.schedule-dot {
+  display: inline-block;
+  margin-left: 5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+@media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }

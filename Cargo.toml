@@ -44,6 +44,7 @@ walkdir = "2"
 uuid = { version = "1", features = ["v4"] }
 mime_guess = "2"
 bytes = "1"
+croner = "3"
 
 [dev-dependencies]
 tempfile = "3"

@@ -25,6 +25,12 @@ pub fn router(service: Arc<ActionService>) -> Router {
         .route("/api/v1/overview", get(api::overview))
         .route("/api/v1/apps/pin", post(api::pin_app))
         .route("/api/v1/apps/remove", post(api::remove_app))
+        .route("/api/v1/schedules", get(api::list_schedules))
+        .route(
+            "/api/v1/schedules/{name}",
+            axum::routing::put(api::put_schedule).delete(api::delete_schedule),
+        )
+        .route("/api/v1/schedules/{name}/toggle", post(api::toggle_schedule))
         .route("/api/v1/runs", get(api::list_runs))
         .route("/api/v1/runs/{id}", get(api::get_run))
         .route("/api/v1/runs/{id}/abort", post(api::abort_run))
@@ -63,14 +69,20 @@ async fn static_handler(State(_service): State<Arc<ActionService>>, uri: Uri) ->
     }
 }
 
-/// Serve the web view until Ctrl-C.
+/// Serve the web view until Ctrl-C, running the in-app scheduler.
 pub async fn serve(service: ActionService, bind: &str, port: u16) -> Result<()> {
     let addr = format!("{bind}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .map_err(|e| BmsError::Config(format!("cannot bind {addr}: {e}")))?;
-    eprintln!("bms serve: listening on http://{addr}");
-    let app = router(Arc::new(service));
+    let service = Arc::new(service);
+    service.scheduler.start(service.clone());
+    let schedule_count = service.engine.config().schedules.len();
+    eprintln!(
+        "bms serve: listening on http://{addr} (scheduler: {} schedule(s))",
+        schedule_count
+    );
+    let app = router(service);
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;

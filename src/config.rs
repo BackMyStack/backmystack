@@ -23,6 +23,42 @@ pub struct Config {
     pub docker_socket: Option<PathBuf>,
     /// Extra environment passed into all hooks.
     pub env: BTreeMap<String, String>,
+    /// In-app schedules executed by `bms serve`.
+    #[serde(default)]
+    pub schedules: BTreeMap<String, ScheduleConfig>,
+}
+
+/// One schedule entry executed by `bms serve` (in-app scheduler).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScheduleConfig {
+    /// Cron expression: 5-field (min hour dom month dow) or 6-field with leading
+    /// seconds. Evaluated in local time.
+    pub cron: String,
+    /// Apps to back up (empty = all resolved apps).
+    pub apps: Vec<String>,
+    /// Target name (defaults to default_target).
+    pub target: Option<String>,
+    /// Run as a dry-run.
+    pub dry_run: bool,
+    /// Whether the schedule is active.
+    pub enabled: bool,
+    /// If an occurrence was missed (daemon not running), fire once on startup
+    /// instead of skipping it.
+    pub catch_up: bool,
+}
+
+impl Default for ScheduleConfig {
+    fn default() -> Self {
+        Self {
+            cron: "0 2 * * *".into(),
+            apps: Vec::new(),
+            target: None,
+            dry_run: false,
+            enabled: true,
+            catch_up: true,
+        }
+    }
 }
 
 impl Default for Config {
@@ -35,6 +71,7 @@ impl Default for Config {
             plugin_dirs: Vec::new(),
             docker_socket: None,
             env: BTreeMap::new(),
+            schedules: BTreeMap::new(),
         }
     }
 }
@@ -115,6 +152,22 @@ impl Config {
                 return Err(BmsError::Config(format!(
                     "default_target '{def}' is not defined in targets"
                 )));
+            }
+        }
+        for (name, sched) in &self.schedules {
+            if sched.cron.trim().is_empty() {
+                return Err(BmsError::Config(format!(
+                    "schedule '{name}' has an empty cron expression"
+                )));
+            }
+            crate::scheduler::parse_cron(&sched.cron)
+                .map_err(|e| BmsError::Config(format!("schedule '{name}': {e}")))?;
+            if let Some(t) = &sched.target {
+                if !self.targets.contains_key(t) {
+                    return Err(BmsError::Config(format!(
+                        "schedule '{name}' references unknown target '{t}'"
+                    )));
+                }
             }
         }
         Ok(())
@@ -208,6 +261,15 @@ mod tests {
         cfg.default_target = Some("nas".into());
         let (name, _) = cfg.resolve_target(None).unwrap();
         assert_eq!(name, "nas");
+    }
+
+    #[test]
+    fn validates_schedule_cron() {
+        let yaml = "targets: {}\nschedules:\n  bad:\n    cron: '99 * * * *'\n";
+        assert!(Config::from_yaml(yaml).is_err());
+        let yaml = "targets: {}\nschedules:\n  ok:\n    cron: '30 2 * * *'\n";
+        let cfg = Config::from_yaml(yaml).unwrap();
+        assert!(cfg.schedules["ok"].enabled);
     }
 
     #[test]

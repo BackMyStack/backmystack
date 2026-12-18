@@ -198,12 +198,14 @@ pub fn find_action(id: &str) -> Option<ActionSpec> {
 pub struct ActionService {
     pub engine: Arc<Engine>,
     pub state: StateStore,
+    pub scheduler: Arc<crate::scheduler::Scheduler>,
 }
 
 impl ActionService {
     pub fn new(engine: Arc<Engine>) -> Self {
         let state = engine.state.clone();
-        Self { engine, state }
+        let scheduler = Arc::new(crate::scheduler::Scheduler::new(state.clone()));
+        Self { engine, state, scheduler }
     }
 
     pub fn state(&self) -> StateStore {

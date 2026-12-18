@@ -49,6 +49,7 @@
                 <th>Paths</th>
                 <th>Last backed up</th>
                 <th>Backup now</th>
+                <th>Schedule</th>
                 <th>Restore</th>
                 <th></th>
               </tr>
@@ -169,6 +170,59 @@
             <button id="add-back-to-picker2">← Back</button>
             <span id="add-plugin-status" class="meta"></span>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Schedule modal -->
+  <div id="modal-schedule" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Schedule <span id="schedule-app-name"></span></h3>
+        <button class="modal-close" data-close="modal-schedule">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="schedule-status" class="sched-status"></div>
+        <div id="schedule-list"></div>
+        <div class="subhead" id="schedule-form-title">Add schedule</div>
+        <div class="form-grid">
+          <div>
+            <label for="schedule-name">Name</label>
+            <input id="schedule-name" spellcheck="false" placeholder="immich-nightly" />
+          </div>
+          <div>
+            <label for="schedule-preset">Preset</label>
+            <select id="schedule-preset">
+              <option value="30 2 * * *">Daily at 02:30</option>
+              <option value="0 3 * * 0">Weekly (Sunday 03:00)</option>
+              <option value="0 * * * *">Hourly (on the hour)</option>
+              <option value="*/15 * * * *">Every 15 minutes</option>
+              <option value="custom">Custom cron…</option>
+            </select>
+          </div>
+          <div>
+            <label for="schedule-cron">Cron expression (local time)</label>
+            <input id="schedule-cron" spellcheck="false" placeholder="30 2 * * *" />
+          </div>
+          <div>
+            <label for="schedule-target">Target</label>
+            <select id="schedule-target"></select>
+          </div>
+        </div>
+        <div class="meta" id="schedule-cron-hint">
+          5-field cron: minute hour day-of-month month day-of-week (optional leading seconds field). Runs while
+          <code>bms serve</code> is up.
+        </div>
+        <div class="row" style="margin-top: 10px">
+          <label class="check"><input type="checkbox" id="schedule-enabled" checked /> Enabled</label>
+          <label class="check"><input type="checkbox" id="schedule-catchup" checked /> Catch up missed runs</label>
+          <label class="check"><input type="checkbox" id="schedule-dryrun" /> Dry run</label>
+        </div>
+        <div class="actions-inline">
+          <button id="schedule-save" class="primary">Save schedule</button>
+          <button id="schedule-reset" class="hidden">Cancel edit</button>
+          <span id="schedule-form-status" class="meta"></span>
         </div>
       </div>
     </div>
