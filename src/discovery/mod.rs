@@ -234,16 +234,7 @@ impl PluginMatcher {
             }
             if let Some(pin) = entity.labels.get("backmystack.plugin") {
                 if let Some(plugin) = plugins.get(pin) {
-                    let app_id = config
-                        .apps
-                        .iter()
-                        .find(|(_, ov)| {
-                            !ov.disabled
-                                && ov.plugin.as_deref() == Some(pin.as_str())
-                                && ov.entity.is_none()
-                        })
-                        .map(|(k, _)| k.clone())
-                        .unwrap_or_else(|| unique_app_id(&entity_slug(entity), &apps));
+                    let app_id = unique_app_id(&entity_slug(entity), &apps);
                     let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
                     apps.push(build_app(&app_id, Some(entity.clone()), plugin, &ov));
                     continue;
@@ -258,21 +249,12 @@ impl PluginMatcher {
                 continue;
             }
             if let Some(plugin) = match_entity(entity, plugins) {
-                // Attach to a standalone manual app for the same plugin if present
-                // (config key wins as the app id), otherwise derive the app id
-                // from the entity so multiple instances never collide.
-                if let Some(idx) = apps
-                    .iter()
-                    .position(|a| a.entity.is_none() && a.plugin.id == plugin.id)
-                {
-                    let app_id = apps[idx].app_id.clone();
-                    let ov_for = config.apps.get(&app_id).cloned().unwrap_or_default();
-                    apps[idx] = build_app(&app_id, Some(entity.clone()), plugin, &ov_for);
-                } else {
-                    let app_id = unique_app_id(&entity_slug(entity), &apps);
-                    let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
-                    apps.push(build_app(&app_id, Some(entity.clone()), plugin, &ov));
-                }
+                // Auto-resolved apps are always keyed by their entity name slug
+                // (deduped) so instances never collide and manual config apps
+                // (entity: none) are never silently bound to a container.
+                let app_id = unique_app_id(&entity_slug(entity), &apps);
+                let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
+                apps.push(build_app(&app_id, Some(entity.clone()), plugin, &ov));
             } else {
                 unmatched.push(idx);
             }
@@ -405,7 +387,19 @@ fn resolve_include_paths(entity: Option<&DiscoveredEntity>, plugin: &PluginManif
             for inc in &plugin.include_paths {
                 let dest = mount.destination.to_string_lossy();
                 let inc_s = inc.to_string_lossy();
-                if dest == inc_s || inc_s.starts_with(&format!("{dest}/")) || dest.starts_with(&format!("{inc_s}/")) {
+                if dest == inc_s {
+                    push(mount.source.clone());
+                } else if inc_s.starts_with(&format!("{dest}/")) {
+                    // Include is a subpath inside the mounted destination: map to
+                    // the host subpath instead of capturing the whole mount
+                    // (e.g. /var/www/html/data -> <source>/data).
+                    let suffix = inc.strip_prefix(&mount.destination).unwrap_or(Path::new(""));
+                    if suffix.as_os_str().is_empty() {
+                        push(mount.source.clone());
+                    } else {
+                        push(mount.source.join(suffix));
+                    }
+                } else if dest.starts_with(&format!("{inc_s}/")) {
                     push(mount.source.clone());
                 }
             }
@@ -550,6 +544,32 @@ mod tests {
     }
 
     #[test]
+    fn nested_plugin_include_paths_map_to_host_subpaths() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let cfg = Config::default();
+        let mut e = entity("nextcloud", "nextcloud:apache");
+        e.mounts = vec![MountPoint {
+            source: PathBuf::from("/srv/nextcloud/html"),
+            destination: PathBuf::from("/var/www/html"),
+        }];
+        let (apps, _) = PluginMatcher::resolve(&[e], &reg, &cfg);
+        assert_eq!(apps[0].app_id, "nextcloud");
+        assert_eq!(
+            apps[0].include_paths,
+            vec![
+                PathBuf::from("/srv/nextcloud/html/data"),
+                PathBuf::from("/srv/nextcloud/html/config"),
+                PathBuf::from("/srv/nextcloud/html/custom_apps"),
+            ]
+        );
+        // Excludes are remapped under the same mount.
+        assert!(apps[0]
+            .exclude_paths
+            .iter()
+            .any(|p| p.to_string_lossy().contains("cache")));
+    }
+
+    #[test]
     fn unmapped_entities_without_mounts_are_warned() {
         let reg = PluginRegistry::load(&[]).unwrap();
         let cfg = Config::default();
@@ -627,14 +647,14 @@ mod tests {
     }
 
     #[test]
-    fn manual_override_is_supreme() {
+    fn explicit_config_pin_override_is_supreme() {
         let reg = PluginRegistry::load(&[]).unwrap();
         let mut cfg = Config::default();
         cfg.apps.insert(
-            "postgres".into(),
+            "pg-prod".into(),
             crate::config::AppOverride {
                 plugin: Some("postgres".into()),
-                entity: None,
+                entity: Some("postgres".into()),
                 include_paths: vec![PathBuf::from("/custom/pg")],
                 exclude_paths: vec![PathBuf::from("/custom/pg/junk")],
                 disabled: false,
@@ -646,8 +666,36 @@ mod tests {
         let (apps, _) =
             PluginMatcher::resolve(&[entity("postgres", "postgres:16")], &reg, &cfg);
         assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].app_id, "pg-prod");
         assert_eq!(apps[0].include_paths, vec![PathBuf::from("/custom/pg")]);
         assert!(apps[0].exclude_paths.contains(&PathBuf::from("/custom/pg/junk")));
+    }
+
+    #[test]
+    fn manual_config_app_is_not_bound_to_container() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let mut cfg = Config::default();
+        cfg.apps.insert(
+            "postgres".into(),
+            crate::config::AppOverride {
+                plugin: Some("postgres".into()),
+                entity: None,
+                include_paths: vec![PathBuf::from("/custom/pg")],
+                exclude_paths: Vec::new(),
+                disabled: false,
+                hooks: None,
+                hook_options: Default::default(),
+                plugin_version: None,
+            },
+        );
+        let (apps, _) =
+            PluginMatcher::resolve(&[entity("postgres", "postgres:16")], &reg, &cfg);
+        assert_eq!(apps.len(), 2);
+        let manual = apps.iter().find(|a| a.app_id == "postgres").unwrap();
+        assert!(manual.entity.is_none());
+        let discovered = apps.iter().find(|a| a.app_id == "postgres-2").unwrap();
+        assert!(discovered.entity.is_some());
+        assert_eq!(discovered.plugin.id, "postgres");
     }
 
     #[test]

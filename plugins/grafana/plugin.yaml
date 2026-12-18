@@ -1,0 +1,17 @@
+api_version: v1
+id: grafana
+name: Grafana
+version: 1.0.0
+description: Grafana database, dashboards, plugins and provisioning under /var/lib/grafana and /etc/grafana.
+matchers:
+  images:
+    - grafana/grafana
+    - grafana/grafana-oss
+    - grafana/grafana-enterprise
+  container_names:
+    - grafana
+include_paths:
+  - /var/lib/grafana
+  - /etc/grafana
+exclude_paths: []
+hooks: {}

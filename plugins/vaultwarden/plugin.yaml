@@ -1,0 +1,16 @@
+api_version: v1
+id: vaultwarden
+name: Vaultwarden
+version: 1.0.0
+description: Vaultwarden (Bitwarden compatible) server data, including SQLite database, attachments and keys.
+matchers:
+  images:
+    - vaultwarden/server
+    - vaultwarden/server-rootless
+  container_names:
+    - vaultwarden
+include_paths:
+  - /data
+exclude_paths:
+  - /data/tmp
+hooks: {}

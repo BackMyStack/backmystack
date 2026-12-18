@@ -81,24 +81,61 @@ fn check_safe_token(value: &str, preset: &str) -> Result<()> {
 /// the snapshot under `apps/<app-id>/dumps/`.
 pub fn expand_preset(kind: PresetKind, options: &BTreeMap<String, String>) -> Result<HookSpec> {
     validate_preset(kind, options)?;
-    let (script, context) = match kind {
+    match kind {
         PresetKind::PgDump => {
-            let user = options.get("user").map(String::as_str).unwrap_or("postgres");
-            let db = options.get("database").map(String::as_str).unwrap_or("postgres");
+            // When options are omitted, resolve credentials/db from the
+            // container environment (official postgres images set
+            // POSTGRES_USER/POSTGRES_DB; exec inherits container env).
+            let user = options
+                .get("user")
+                .map(|u| format!("\"{u}\""))
+                .unwrap_or_else(|| "\"${POSTGRES_USER:-postgres}\"".to_string());
+            let db = options
+                .get("database")
+                .map(|d| format!("\"{d}\""))
+                .unwrap_or_else(|| "\"${POSTGRES_DB:-postgres}\"".to_string());
             let name = options.get("dump_name").map(String::as_str).unwrap_or("pg_dump.sql");
-            (
-                format!("pg_dump -U {user} --dbname {db} > \"$BACKMYSTACK_STAGE_DIR/dumps/{name}\""),
-                ExecContext::Container,
-            )
+            return Ok(HookSpec::Exec {
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!("pg_dump -U {user} --dbname {db}"),
+                ],
+                context: ExecContext::Container,
+                env: BTreeMap::new(),
+                timeout_secs: Some(3600),
+                // Captured on the host side into the snapshot; container paths
+                // cannot see the host stage directory.
+                stdout_file: Some(format!("$BACKMYSTACK_STAGE_DIR/dumps/{name}")),
+                stdin_file: None,
+            });
         }
         PresetKind::MysqlDump => {
-            let user = options.get("user").map(String::as_str).unwrap_or("root");
-            let db = options.get("database").map(String::as_str).unwrap_or("mysql");
+            // Like pg_dump, fall back to the container environment used by the
+            // official MySQL/MariaDB images (MYSQL_USER/root + *_ROOT_PASSWORD).
+            let user = options
+                .get("user")
+                .map(|u| format!("\"{u}\""))
+                .unwrap_or_else(|| "\"${MYSQL_USER:-root}\"".to_string());
+            let db = options
+                .get("database")
+                .map(|d| format!("\"{d}\""))
+                .unwrap_or_else(|| "\"${MYSQL_DATABASE:-mysql}\"".to_string());
             let name = options.get("dump_name").map(String::as_str).unwrap_or("mysqldump.sql");
-            (
-                format!("mysqldump -u {user} {db} > \"$BACKMYSTACK_STAGE_DIR/dumps/{name}\""),
-                ExecContext::Container,
-            )
+            return Ok(HookSpec::Exec {
+                argv: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    format!(
+                        "MYSQL_PWD=\"${{MYSQL_ROOT_PASSWORD:-${{MARIADB_ROOT_PASSWORD:-}}}}\" mysqldump -u {user} {db}"
+                    ),
+                ],
+                context: ExecContext::Container,
+                env: BTreeMap::new(),
+                timeout_secs: Some(3600),
+                stdout_file: Some(format!("$BACKMYSTACK_STAGE_DIR/dumps/{name}")),
+                stdin_file: None,
+            });
         }
         PresetKind::Vzdump => {
             let vmid = options.get("vmid").cloned().unwrap_or_default();
@@ -110,7 +147,7 @@ pub fn expand_preset(kind: PresetKind, options: &BTreeMap<String, String>) -> Re
                 "--mode".to_string(),
                 mode.to_string(),
                 "--dumpdir".to_string(),
-                "\"$BACKMYSTACK_STAGE_DIR/dumps\"".to_string(),
+                "$BACKMYSTACK_STAGE_DIR/dumps".to_string(),
             ];
             if let Some(s) = storage {
                 argv.push("--storage".to_string());
@@ -121,15 +158,11 @@ pub fn expand_preset(kind: PresetKind, options: &BTreeMap<String, String>) -> Re
                 context: ExecContext::Host,
                 env: BTreeMap::new(),
                 timeout_secs: Some(3600),
+                stdout_file: None,
+                stdin_file: None,
             });
         }
-    };
-    Ok(HookSpec::Exec {
-        argv: vec!["sh".into(), "-c".into(), script],
-        context,
-        env: BTreeMap::new(),
-        timeout_secs: Some(3600),
-    })
+    }
 }
 
 #[cfg(test)]
@@ -142,9 +175,12 @@ mod tests {
         opts.insert("database".into(), "app".into());
         let hook = expand_preset(PresetKind::PgDump, &opts).unwrap();
         match hook {
-            HookSpec::Exec { argv, context, .. } => {
+            HookSpec::Exec { argv, context, stdout_file, stdin_file, .. } => {
                 assert_eq!(context, ExecContext::Container);
-                assert!(argv[2].contains("pg_dump -U postgres --dbname app"));
+                // User omitted -> resolved from container env at runtime.
+                assert!(argv[2].contains("pg_dump -U \"${POSTGRES_USER:-postgres}\" --dbname \"app\""));
+                assert_eq!(stdout_file.as_deref(), Some("$BACKMYSTACK_STAGE_DIR/dumps/pg_dump.sql"));
+                assert!(stdin_file.is_none());
             }
             _ => panic!("expected exec hook"),
         }

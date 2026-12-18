@@ -119,6 +119,10 @@ pub fn retention_args(repo: &str, host_id: &str, r: &RetentionConfig) -> Vec<Str
         "forget".to_string(),
         "--host".to_string(),
         host_id.to_string(),
+        // Every run has a unique temp stage path; group only by host so
+        // retention applies across runs instead of per path.
+        "--group-by".to_string(),
+        "host".to_string(),
     ];
     let mut push = |flag: &str, value: Option<u32>| {
         if let Some(n) = value {
@@ -349,6 +353,7 @@ mod tests {
         };
         let args = retention_args("rclone:remote:bms", "nas", &r);
         assert_eq!(args[0..4], ["-r", "rclone:remote:bms", "forget", "--host"]);
+        assert!(args.windows(2).any(|w| w[0] == "--group-by" && w[1] == "host"));
         assert!(args.contains(&"--keep-last".to_string()));
         assert!(args.contains(&"7".to_string()));
         assert!(args.contains(&"--prune".to_string()));

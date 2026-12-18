@@ -2,7 +2,7 @@ api_version: v1
 id: immich
 name: Immich
 version: 1.0.0
-description: Immich photo library, with regenerable thumbs/encoded video excluded.
+description: Immich photo library, with regenerable thumbs/encoded video excluded. The Immich database runs in its own container and is covered by the postgres plugin.
 matchers:
   images:
     - ghcr.io/immich-app/immich-server
@@ -17,13 +17,6 @@ exclude_paths:
   - /usr/src/app/upload/thumbs
   - /usr/src/app/upload/encoded-video
 hooks:
-  pre_backup:
-    - kind: preset
-      name: pg_dump
-      options:
-        user: postgres
-        database: immich
-        dump_name: immich.sql
   post_restore:
     - kind: exec
       context: container
@@ -37,4 +30,4 @@ restore:
     - sh
     - -c
     - 'echo "immich: upload directory restored"'
-  note: Optional restore command; media files are restored from data/ before this runs.
+  note: Optional restore command; media files are restored from data/ before this runs. Database snapshots come from the separate immich-db app.

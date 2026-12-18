@@ -20,6 +20,10 @@ pub const BUILTIN_PLUGINS: &[(&str, &str)] = &[
     ("jellyfin", include_str!("../../plugins/jellyfin/plugin.yaml")),
     ("paperless-ngx", include_str!("../../plugins/paperless-ngx/plugin.yaml")),
     ("docker-generic", include_str!("../../plugins/docker-generic/plugin.yaml")),
+    ("vaultwarden", include_str!("../../plugins/vaultwarden/plugin.yaml")),
+    ("gitea", include_str!("../../plugins/gitea/plugin.yaml")),
+    ("grafana", include_str!("../../plugins/grafana/plugin.yaml")),
+    ("home-assistant", include_str!("../../plugins/home-assistant/plugin.yaml")),
 ];
 
 pub fn default_plugin_version() -> String {
@@ -146,6 +150,13 @@ pub enum HookSpec {
         env: BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_secs: Option<u64>,
+        /// Write the hook's stdout to this host file (supports `$BACKMYSTACK_*`
+        /// vars), e.g. container DB dumps written into the snapshot stage dir.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stdout_file: Option<String>,
+        /// Feed this host file into the hook's stdin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stdin_file: Option<String>,
     },
     /// Escape hatch only; `bms plugin lint` warns about it.
     Shell {
@@ -243,6 +254,8 @@ impl RestoreSpec {
             context: self.context,
             env: self.env.clone(),
             timeout_secs: self.timeout_secs,
+            stdout_file: None,
+            stdin_file: None,
         }
     }
 }
@@ -695,6 +708,10 @@ mod tests {
             "jellyfin",
             "paperless-ngx",
             "docker-generic",
+            "vaultwarden",
+            "gitea",
+            "grafana",
+            "home-assistant",
         ] {
             assert!(reg.get(id).is_some(), "missing builtin {id}");
         }

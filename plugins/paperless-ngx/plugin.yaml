@@ -2,7 +2,7 @@ api_version: v1
 id: paperless-ngx
 name: Paperless-ngx
 version: 1.0.0
-description: Paperless-ngx documents, data directory and PostgreSQL dump.
+description: Paperless-ngx documents, data directory and media. The database runs in a separate container and is covered by the postgres plugin.
 matchers:
   images:
     - ghcr.io/paperless-ngx/paperless-ngx
@@ -16,18 +16,11 @@ include_paths:
   - /usr/src/paperless/media/documents
 exclude_paths:
   - /usr/src/paperless/media/thumbnails
-hooks:
-  pre_backup:
-    - kind: preset
-      name: pg_dump
-      options:
-        user: postgres
-        database: paperless
-        dump_name: paperless.sql
+hooks: {}
 restore:
   context: container
   command:
     - sh
     - -c
-    - 'echo "paperless-ngx: documents restored; rehydrate DB from $BACKMYSTACK_STAGE_DIR/dumps/paperless.sql"'
-  note: Thumbnails regenerate automatically after restore.
+    - 'echo "paperless-ngx: documents restored"'
+  note: Thumbnails regenerate automatically after restore. Database dumps come from the separate database app.

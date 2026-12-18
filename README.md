@@ -153,9 +153,14 @@ Plain, browsable layout, restorable without backmystack:
 
 ## Plugins
 
-Built-ins live in `plugins/<app-id>/plugin.yaml` and are embedded in the binary
-(`postgres`, `immich`, `proxmox-lxc`, `nextcloud`, `jellyfin`, `paperless-ngx`,
-`docker-generic`). Plugin manifests are loaded in layers (later wins): embedded
+Built-ins live in `plugins/<app-id>/plugin.yaml` and are embedded in the binary:
+popular self-hosted apps (`immich`, `nextcloud`, `jellyfin`, `paperless-ngx`,
+`vaultwarden`, `gitea`, `grafana`, `home-assistant`), databases (`postgres`),
+infra (`proxmox-lxc`) and the `docker-generic` fallback. Apps with a separate
+database container (Immich, Nextcloud, Paperless-ngx) rely on the `postgres`
+plugin to back up that container (its `pg_dump` preset resolves the DB/user from
+the container's `POSTGRES_USER`/`POSTGRES_DB` by default; override per app with
+`hook_options.pg_dump`). Plugin manifests are loaded in layers (later wins): embedded
 built-ins -> repo/source `plugins/` -> `~/.config/backmystack/plugins/` ->
 `plugin_dirs`. So user config manifests always override the source tree and the
 embedded defaults; duplicate matchers across plugins are reported as lint
@@ -171,6 +176,10 @@ explicit pins always win.
 - Four hook phases: `pre_backup`, `post_backup`, `pre_restore`, `post_restore`.
 - Hooks are `preset` (`pg_dump`, `mysqldump`, `vzdump`), `exec` (argv + context
   `container`/`host`), or `shell` (escape hatch, warned by lint).
+- `exec` hooks support `stdout_file` (write hook stdout to a host artifact, used
+  by DB dump presets to stream dumps out of containers into the snapshot) and
+  `stdin_file` (feed a host file into the hook's stdin, used by `post_restore`
+  to replay dumps into a database container).
 - `BACKMYSTACK_*` contract: `BACKMYSTACK_RUN_ID`, `BACKMYSTACK_APP_ID`,
   `BACKMYSTACK_PHASE`, `BACKMYSTACK_STAGE_DIR`, `BACKMYSTACK_CONTAINER_ID`,
   `BACKMYSTACK_DRY_RUN`.
