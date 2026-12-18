@@ -82,6 +82,7 @@ pub async fn serve(service: ActionService, bind: &str, port: u16) -> Result<()> 
         .map_err(|e| BmsError::Config(format!("cannot bind {addr}: {e}")))?;
     let service = Arc::new(service);
     service.scheduler.start(service.clone());
+    crate::reload::spawn(service.clone());
     let schedule_count = service.engine.config().schedules.len();
     eprintln!(
         "bms serve: listening on http://{addr} (scheduler: {} schedule(s))",

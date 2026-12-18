@@ -478,7 +478,7 @@ async fn run_config_restore(
                 if let Some(pre) = &out.pre_restore_config_snapshot {
                     println!("  previous configuration backed up as snapshot: {pre}");
                 }
-                println!("  next: restart bms serve if it is running to reload config and plugins");
+                println!("  note: a running bms serve reloads config and plugins automatically");
             }
             ExitCode::SUCCESS
         }

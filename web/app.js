@@ -190,6 +190,7 @@ function renderAll() {
   renderPlugins(ov);
   renderRuns(ov);
   renderConfigBackupStatus();
+  renderReloadStatus();
 }
 
 // ---------- apps ----------
@@ -1432,6 +1433,7 @@ async function loadSettingsPage() {
     renderTargetsPage();
     renderDefaultRetention();
     renderConfigBackupStatus();
+    renderReloadStatus();
     renderConfigPage(configRes);
   } catch (e) {
     $("#targets-status").textContent = `load failed: ${e.message}`;
@@ -1761,6 +1763,26 @@ async function saveRetentionDefaults() {
   }
 }
 
+function renderReloadStatus() {
+  const node = $("#reload-status");
+  if (!node) return;
+  const info = state.overview?.reload;
+  if (!info) {
+    node.textContent = "";
+    return;
+  }
+  if (info.last_reload_error) {
+    node.className = "meta reload-error";
+    node.textContent = `Live reload error (previous config kept): ${info.last_reload_error}`;
+  } else if (info.last_reload_at) {
+    node.className = "meta";
+    node.textContent = `Config/plugins live-reloaded ${relativeTime(info.last_reload_at)} (generation ${info.generation}).`;
+  } else {
+    node.className = "meta";
+    node.textContent = "Watching config.yaml and plugin directories for changes (live reload).";
+  }
+}
+
 // ---------- config bundle backup/restore ----------
 function renderConfigBackupStatus() {
   const wrap = $("#config-backup-status");
@@ -1945,6 +1967,7 @@ async function saveConfigPage() {
     renderTargetsPage();
     renderDefaultRetention();
     renderConfigBackupStatus();
+    renderReloadStatus();
     renderConfigPage(configRes);
     $("#config-status").textContent = "Saved.";
   } catch (e) {

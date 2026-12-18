@@ -9,6 +9,7 @@ pub mod engine;
 pub mod error;
 pub mod hooks;
 pub mod plugin;
+pub mod reload;
 pub mod scheduler;
 pub mod service;
 pub mod state;

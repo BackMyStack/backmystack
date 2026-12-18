@@ -514,3 +514,5 @@ main {
 .tool-badge.optional-missing { color: var(--muted); border-style: dashed; }
 
 .backup-status { display: flex; flex-direction: column; gap: 4px; min-height: 20px; }
+
+.reload-error { color: var(--err); }

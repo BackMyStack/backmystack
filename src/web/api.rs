@@ -217,6 +217,7 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
         "snapshots_count": snapshots.len(),
         "snapshots_error": snapshots_error,
         "config_backup": config_backup,
+        "reload": engine.reload_info(),
         "runs": runs,
         "default_config_path": Config::path().to_string_lossy().to_string(),
         "repo_plugins_dir": crate::plugin::repo_plugins_dir().to_string_lossy().to_string(),

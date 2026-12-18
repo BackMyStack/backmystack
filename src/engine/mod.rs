@@ -37,7 +37,19 @@ pub struct Engine {
     pub discoverers: Vec<Box<dyn Discoverer>>,
     pub hooks: Arc<dyn HookRunner>,
     pub backends: BTreeMap<String, Arc<dyn SyncBackend>>,
-    pub host_id: String,
+    host_id: RwLock<String>,
+    reload: RwLock<ReloadInfo>,
+}
+
+/// Status of the last live config/plugin reload attempt (file watcher / SIGHUP).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ReloadInfo {
+    #[serde(default)]
+    pub last_reload_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_reload_error: Option<String>,
+    #[serde(default)]
+    pub generation: u64,
 }
 
 impl Engine {
@@ -61,8 +73,61 @@ impl Engine {
             discoverers,
             hooks,
             backends,
-            host_id,
+            host_id: RwLock::new(host_id),
+            reload: RwLock::new(ReloadInfo::default()),
         })
+    }
+
+    pub fn host_id(&self) -> String {
+        self.host_id
+            .read()
+            .map(|h| h.clone())
+            .unwrap_or_else(|_| "localhost".to_string())
+    }
+
+    pub fn reload_info(&self) -> ReloadInfo {
+        self.reload
+            .read()
+            .map(|r| r.clone())
+            .unwrap_or_default()
+    }
+
+    /// Reload `config.yaml` and plugin manifests from disk. On any validation
+    /// error the previous configuration/plugins are kept and the error is
+    /// recorded for the UI/logs.
+    pub fn reload_from_disk(&self) -> Result<()> {
+        match self.try_reload_from_disk() {
+            Ok(()) => {
+                if let Ok(mut r) = self.reload.write() {
+                    r.last_reload_at = Some(Utc::now());
+                    r.last_reload_error = None;
+                    r.generation = r.generation.wrapping_add(1);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                if let Ok(mut r) = self.reload.write() {
+                    r.last_reload_error = Some(e.to_string());
+                }
+                Err(e)
+            }
+        }
+    }
+
+    fn try_reload_from_disk(&self) -> Result<()> {
+        let config = Config::load()?;
+        let plugins = PluginRegistry::load(&config.plugin_dirs)?;
+        let host = config.host_id();
+        if let Ok(mut guard) = self.config.write() {
+            *guard = config;
+        }
+        if let Ok(mut guard) = self.plugins.write() {
+            *guard = plugins;
+        }
+        if let Ok(mut guard) = self.host_id.write() {
+            *guard = host;
+        }
+        Ok(())
     }
 
     pub fn config(&self) -> Config {
@@ -85,8 +150,16 @@ impl Engine {
 
     /// Replace the in-memory config (after a web UI edit).
     pub fn replace_config(&self, cfg: Config) {
+        let host = cfg.host_id();
         if let Ok(mut guard) = self.config.write() {
             *guard = cfg;
+        }
+        if let Ok(mut guard) = self.host_id.write() {
+            *guard = host;
+        }
+        if let Ok(mut r) = self.reload.write() {
+            // The applied config is valid; clear any stale watcher error.
+            r.last_reload_error = None;
         }
     }
 
@@ -137,7 +210,7 @@ impl Engine {
             }
         }
         Ok(DiscoveryResult {
-            host_id: self.host_id.clone(),
+            host_id: self.host_id(),
             entities,
             apps,
             unmapped,
@@ -192,7 +265,7 @@ impl Engine {
         let config = self.config();
         let (target_name, target) = config.resolve_target(req.target.as_deref())?;
         let backend = self.backend(&target)?;
-        let host_id = self.host_id.clone();
+        let host_id = self.host_id();
         let discovery = self.discover().await?;
         let selected = self.resolve_requested(&req.apps, &discovery.apps)?;
         if selected.is_empty() {

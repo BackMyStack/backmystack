@@ -645,6 +645,111 @@ fn cli_config_restore_fresh_and_existing_install() {
 }
 
 #[test]
+fn live_reload_applies_config_and_plugin_file_changes() {
+    let root = tempfile::tempdir().unwrap();
+    for sub in ["config", "state", "home"] {
+        fs::create_dir_all(root.path().join(sub)).unwrap();
+    }
+    let env = Env { dir: root };
+    let server = spawn_serve(&env);
+
+    // Initial state: no targets.
+    let (_, ov0) = http_json(server.port, "GET", "/api/v1/overview", None);
+    assert_eq!(ov0["targets"].as_array().unwrap().len(), 0);
+
+    // Write config.yaml on disk while serve is running.
+    fs::write(
+        env.config_dir().join("config.yaml"),
+        "host_id: watchhost\ntargets:\n  t1:\n    path: /tmp/repo\n",
+    )
+    .unwrap();
+
+    let mut reloaded = false;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (_, ov) = http_json(server.port, "GET", "/api/v1/overview", None);
+        if ov["targets"]
+            .as_array()
+            .map(|t| t.iter().any(|x| x["name"] == "t1"))
+            .unwrap_or(false)
+            && ov["host_id"] == "watchhost"
+        {
+            assert!(ov["reload"]["last_reload_error"].is_null());
+            assert!(ov["reload"]["generation"].as_u64().unwrap() >= 1);
+            reloaded = true;
+            break;
+        }
+    }
+    assert!(reloaded, "config.yaml change was not live-reloaded");
+
+    // Add a user plugin manifest while serve is running.
+    fs::create_dir_all(env.config_dir().join("plugins/liveplug")).unwrap();
+    fs::write(
+        env.config_dir().join("plugins/liveplug/plugin.yaml"),
+        "api_version: v1\nid: liveplug\nname: Live Plug\nmatchers:\n  container_names: [live]\ninclude_paths: [/data]\n",
+    )
+    .unwrap();
+    let mut plugin_loaded = false;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (_, plugins) = http_json(server.port, "GET", "/api/v1/plugins", None);
+        if plugins["plugins"]
+            .as_array()
+            .map(|ps| ps.iter().any(|p| p["id"] == "liveplug"))
+            .unwrap_or(false)
+        {
+            plugin_loaded = true;
+            break;
+        }
+    }
+    assert!(plugin_loaded, "plugin file change was not live-reloaded");
+
+    // Broken config: previous config is kept and the reload error surfaces.
+    fs::write(
+        env.config_dir().join("config.yaml"),
+        "targets:\n  bad:\n    kind: ftp\n    path: x\n",
+    )
+    .unwrap();
+    let mut saw_error = false;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (_, ov) = http_json(server.port, "GET", "/api/v1/overview", None);
+        let has_err = ov["reload"]["last_reload_error"].is_string();
+        let retained_t1 = ov["targets"]
+            .as_array()
+            .map(|t| t.iter().any(|x| x["name"] == "t1"))
+            .unwrap_or(false);
+        if has_err && retained_t1 {
+            saw_error = true;
+            break;
+        }
+    }
+    assert!(saw_error, "invalid config should keep old config and record reload error");
+
+    // Fix config with a second target: error clears and config applies.
+    fs::write(
+        env.config_dir().join("config.yaml"),
+        "host_id: watchhost\ntargets:\n  t1:\n    path: /tmp/repo\n  t2:\n    path: /tmp/repo2\ndefault_target: t2\n",
+    )
+    .unwrap();
+    let mut recovered = false;
+    for _ in 0..50 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (_, ov) = http_json(server.port, "GET", "/api/v1/overview", None);
+        let ok = ov["reload"]["last_reload_error"].is_null()
+            && ov["targets"]
+                .as_array()
+                .map(|t| t.iter().any(|x| x["name"] == "t2"))
+                .unwrap_or(false);
+        if ok {
+            recovered = true;
+            break;
+        }
+    }
+    assert!(recovered, "fixed config should clear error and reload");
+}
+
+#[test]
 fn help_mentions_bms_shorthand() {
     let env = Env::new();
     let output = env.cmd().args(["--help"]).output().unwrap();

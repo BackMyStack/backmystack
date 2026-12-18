@@ -307,11 +307,29 @@ bms config restore --yes
 Options: `--target-name`, `--path`, `--kind` (default restic), `--password-env`,
 `--password-file`, `--snapshot` (default latest), `--yes`, `--json`.
 Existing config overwrite requires confirmation (interactive prompt or `--yes`)
-and auto-backs-up the current configuration first. After a restore, restart a
-running `bms serve` to reload config/plugins.
+and auto-backs-up the current configuration first. A running `bms serve` reloads
+config/plugins automatically after a restore.
 
 API: `POST /api/v1/config/snapshots` (optional prompted target) and
 `POST /api/v1/config/restore` (`{snapshot, yes, target?}`).
+
+## Live reload (file edits while `bms serve` runs)
+
+`bms serve` watches `config.yaml` and the plugin directories (`~/.config/backmystack/plugins/`,
+repo/source plugins dir, `plugin_dirs`) with a lightweight mtime/size fingerprint
+poll every 1.5s, so manual file edits behave like UI edits:
+
+- Valid changes to `config.yaml` or plugin manifests are applied in-process
+  (config, host_id, plugins reloaded atomically; scheduler picks up new config
+  on its next tick).
+- Invalid config/plugins keep the previous working configuration and surface the
+  error in Settings ("Live reload error") and `bms serve` logs; fixing the file
+  clears it.
+- Unix: `SIGHUP` forces an immediate reload. The systemd unit includes
+  `ExecReload=/bin/kill -HUP $MAINPID` so `systemctl --user reload backmystack`
+  works; on macOS use `launchctl kill HUP gui/$(id -u)/com.backmystack.serve`.
+  Windows has no Unix signals, so the file watcher covers it.
+- `GET /api/v1/overview` includes `reload: {last_reload_at, last_reload_error, generation}`.
 
 ## Scheduling (in-app, `bms serve`)
 

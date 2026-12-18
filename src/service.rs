@@ -30,6 +30,7 @@ pub fn render_systemd_unit(bin: &Path, bind: &str, port: u16) -> String {
          [Service]\n\
          Type=simple\n\
          ExecStart={exec}\n\
+         ExecReload=/bin/kill -HUP $MAINPID\n\
          Restart=on-failure\n\
          RestartSec=5\n\
          Environment=BACKMYSTACK_LOG=info\n\
@@ -410,6 +411,7 @@ mod tests {
         let unit = render_systemd_unit(Path::new("/usr/local/bin/bms"), "127.0.0.1", 8787);
         assert!(unit.contains("ExecStart=/usr/local/bin/bms serve --bind 127.0.0.1 --port 8787"));
         assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains("ExecReload=/bin/kill -HUP $MAINPID"));
         assert!(unit.contains("WantedBy=default.target"));
     }
 

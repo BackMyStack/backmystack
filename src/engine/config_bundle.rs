@@ -148,7 +148,7 @@ impl Engine {
         std::fs::create_dir_all(&snapshot_dir)?;
 
         let bundle = configbundle::write_bundle(&snapshot_dir, config)?;
-        let mut manifest = verify::Manifest::new(&run_id, &self.host_id, ts, Vec::new());
+        let mut manifest = verify::Manifest::new(&run_id, &self.host_id(), ts, Vec::new());
         manifest.config = Some(bundle);
         manifest.write_to(&snapshot_dir)?;
         verify::generate_checksums(&snapshot_dir)?;
@@ -156,7 +156,7 @@ impl Engine {
         let backend = self.backend(target)?;
         let req = SyncRequest {
             run_id: run_id.clone(),
-            host_id: self.host_id.clone(),
+            host_id: self.host_id(),
             snapshot_id: snapshot_id.clone(),
             timestamp: ts,
             target: target.clone(),
