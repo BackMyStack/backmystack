@@ -81,7 +81,7 @@ pub fn default_vitepress_config() -> &'static str {
 export default defineConfig({
   // Set DOCS_BASE=/<repo>/ when deploying to GitHub Pages under a project path.
   base: process.env.DOCS_BASE || '/',
-  title: 'backmystack',
+  title: 'BackMyStack',
   description: 'Unified backup CLI and web view (bms)',
   themeConfig: {
     nav: [

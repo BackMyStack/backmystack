@@ -1,6 +1,6 @@
 # CLI Reference
 
-Complete reference for the `bms` command line interface. The web UI (`bms serve`) exposes the same capabilities through a browser; see the [Action Reference](/reference/actions/) for the API mapping.
+Complete reference for the BackMyStack `bms` command line interface. The web UI (`bms serve`) exposes the same capabilities through a browser; see the [Action Reference](/reference/actions/) for the API mapping.
 
 ## Global options
 

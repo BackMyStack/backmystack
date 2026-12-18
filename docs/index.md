@@ -1,15 +1,15 @@
 ---
 layout: home
-title: backmystack
+title: BackMyStack
 hero:
-  name: backmystack
+  name: BackMyStack
   text: One backup tool for your self-hosted stack
   tagline: Plugin-driven backups and restores for self hosted apps like Jellyfin, Immich, Vaultwarden, Nextcloud etc
 ---
 
-# backmystack (`bms`)
+# BackMyStack
 
-backmystack is a single-binary backup tool targeted towards self-hosters. It makes it convenient and simple to do backups with plugins and discovery. The core is powered by proven tools like restic and rclone.
+BackMyStack is a single-binary backup tool targeted towards self-hosters. It makes it convenient and simple to do backups with plugins and discovery. The core is powered by proven tools like restic and rclone.
 
 The CLI shorthand is **`bms`**. See the [CLI Reference](/cli) for every command and option, and the [Action Reference](/reference/actions/) for the shared CLI/API actions.
 
@@ -81,7 +81,7 @@ docker_socket: /var/run/docker.sock
 env: {}
 ```
 
-Target layout (plain, browsable, restorable without backmystack):
+Target layout (plain, browsable, restorable without BackMyStack):
 
 ```text
 <target-root>/<host-id>/<YYYY-MM-DDTHH-MM-SSZ>_<ulid>/

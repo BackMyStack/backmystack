@@ -78,7 +78,7 @@ jobs:
               git push origin HEAD:main
             fi
             if ! git rev-parse -q --verify "refs/tags/v$new" >/dev/null; then
-              git tag -a "v$new" -m "backmystack v$new"
+              git tag -a "v$new" -m "BackMyStack v$new"
             fi
             if ! git ls-remote --exit-code --tags origin "v$new" >/dev/null 2>&1; then
               git push origin "v$new"
@@ -201,7 +201,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
-          name: backmystack ${{ needs.prepare.outputs.version }}
+          name: BackMyStack ${{ needs.prepare.outputs.version }}
           generate_release_notes: true
           files: artifacts/*
           fail_on_unmatched_files: true

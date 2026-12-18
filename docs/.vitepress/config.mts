@@ -2,7 +2,7 @@ import { defineConfig } from 'vitepress'
 
 export default defineConfig({
   base: process.env.DOCS_BASE || '/',
-  title: 'backmystack',
+  title: 'BackMyStack',
   description: 'Unified backup CLI and web view (bms)',
   themeConfig: {
     nav: [

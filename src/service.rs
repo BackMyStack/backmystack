@@ -22,7 +22,7 @@ pub fn render_systemd_unit(bin: &Path, bind: &str, port: u16) -> String {
     let exec = format!("{} serve --bind {} --port {}", quote_if_needed(&bin.to_string_lossy()), bind, port);
     format!(
         "[Unit]\n\
-         Description=backmystack (bms) backup service and web view\n\
+         Description=BackMyStack (bms) backup service and web view\n\
          Documentation=https://github.com/BackMyStack/backmystack\n\
          After=network-online.target\n\
          Wants=network-online.target\n\

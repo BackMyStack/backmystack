@@ -17,7 +17,7 @@ use std::sync::Arc;
     name = "backmystack",
     bin_name = "bms",
     version,
-    about = "backmystack (bms): plugin-driven backups for Docker, Podman, Proxmox and AppStore OSes"
+    about = "BackMyStack (bms): plugin-driven backups for Docker, Podman, Proxmox and AppStore OSes"
 )]
 pub struct Cli {
     /// Emit machine-readable JSON instead of human summaries.

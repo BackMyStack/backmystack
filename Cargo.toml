@@ -2,7 +2,7 @@
 name = "backmystack"
 version = "0.1.0"
 edition = "2021"
-description = "backmystack is a single-binary backup tool targeted towards self-hosters. It makes it convenient and simple to do backups with plugins and discovery. The core is powered by proven tools like restic and rclone."
+description = "BackMyStack is a single-binary backup tool targeted towards self-hosters. It makes it convenient and simple to do backups with plugins and discovery. The core is powered by proven tools like restic and rclone."
 license = "MIT"
 
 [lib]
