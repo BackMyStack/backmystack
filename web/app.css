@@ -454,3 +454,22 @@ main {
 .pick-card .pick-desc { color: var(--muted); font-size: 12px; }
 .pick-card.custom { border-style: dashed; }
 .pick-card.custom .pick-name { color: var(--accent); }
+
+/* ---------- Row expander menu ---------- */
+.apps-table .col-menu { width: 1%; white-space: nowrap; text-align: right; }
+.menu-btn {
+  padding: 4px 10px;
+  line-height: 1;
+  font-weight: 700;
+  color: var(--muted);
+  background: transparent;
+  border-color: transparent;
+}
+.menu-btn:hover { color: var(--text); border-color: var(--border); background: var(--chip); }
+.expand-row td {
+  background: var(--bg-sunken);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.expand-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.expand-info { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }

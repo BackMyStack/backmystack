@@ -138,6 +138,9 @@ impl PluginMatcher {
 
         // 1. Explicit config pins with an entity target.
         for (app_id, ov) in &config.apps {
+            if ov.disabled {
+                continue;
+            }
             let Some(plugin_id) = &ov.plugin else { continue };
             let Some(plugin) = plugins.get(plugin_id) else { continue };
             match &ov.entity {
@@ -168,6 +171,24 @@ impl PluginMatcher {
         // 2. Auto-match remaining entities.
         for (idx, entity) in entities.iter().enumerate() {
             if used_entities.contains(&idx) {
+                continue;
+            }
+            // Entities explicitly removed/disabled in config stay unmapped so
+            // they show up in Discover again (and bypass fallback plugins).
+            let suppressed = config.apps.values().any(|ov| {
+                ov.disabled
+                    && ov
+                        .entity
+                        .as_deref()
+                        .map(|e| e == entity.name || e == entity.id)
+                        .unwrap_or(false)
+            });
+            if suppressed {
+                warnings.push(UnmappedWarning {
+                    runtime: entity.runtime,
+                    entity: entity.name.clone(),
+                    message: "app removed (disabled in config); add it again to resume backups".into(),
+                });
                 continue;
             }
             if let Some(pin) = entity.labels.get("backmystack.plugin") {
@@ -515,6 +536,27 @@ mod tests {
     }
 
     #[test]
+    fn disabled_entity_is_suppressed_and_goes_back_to_discovery() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let mut cfg = Config::default();
+        cfg.apps.insert(
+            "immich".into(),
+            crate::config::AppOverride {
+                plugin: Some("immich".into()),
+                entity: Some("immich_server".into()),
+                include_paths: Vec::new(),
+                exclude_paths: Vec::new(),
+                disabled: true,
+            },
+        );
+        let (apps, warnings) =
+            PluginMatcher::resolve(&[entity("immich_server", "ghcr.io/immich-app/immich-server:release")], &reg, &cfg);
+        assert!(apps.is_empty(), "disabled entity must not resolve: {:?}", apps);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].message.contains("disabled in config"));
+    }
+
+    #[test]
     fn specific_plugin_wins_over_fallback() {
         let reg = PluginRegistry::load(&[]).unwrap();
         let cfg = Config::default();
@@ -535,6 +577,7 @@ mod tests {
                 entity: None,
                 include_paths: vec![PathBuf::from("/custom/pg")],
                 exclude_paths: vec![PathBuf::from("/custom/pg/junk")],
+                disabled: false,
             },
         );
         let (apps, _) =

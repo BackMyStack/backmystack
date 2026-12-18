@@ -206,6 +206,68 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
 }
 
 #[derive(Debug, Deserialize)]
+pub struct RemoveAppRequest {
+    pub app_id: String,
+    #[serde(default)]
+    pub plugin: Option<String>,
+    #[serde(default)]
+    pub entity: Option<String>,
+}
+
+/// Remove an app. Manual apps (no entity) are deleted from config; entity-backed
+/// apps are disabled for that entity so they reappear in Discover as unmapped.
+pub async fn remove_app(
+    State(service): State<Arc<ActionService>>,
+    Json(body): Json<RemoveAppRequest>,
+) -> ApiResult<Json<Value>> {
+    let app_id = body.app_id.trim().to_string();
+    if app_id.is_empty() {
+        return Err(ApiError(BmsError::Config("app_id is required".into())));
+    }
+    let mut cfg = service.engine.config();
+    let existing = cfg.apps.get(&app_id).cloned();
+    let entity = body
+        .entity
+        .clone()
+        .filter(|e| !e.trim().is_empty())
+        .or_else(|| existing.as_ref().and_then(|o| o.entity.clone()));
+    let plugin = body
+        .plugin
+        .clone()
+        .or_else(|| existing.as_ref().and_then(|o| o.plugin.clone()));
+
+    let disabled_entity = match entity {
+        Some(entity_name) => {
+            let entry = cfg.apps.entry(app_id.clone()).or_default();
+            entry.plugin = plugin;
+            entry.entity = Some(entity_name.clone());
+            entry.include_paths.clear();
+            entry.exclude_paths.clear();
+            entry.disabled = true;
+            Some(entity_name)
+        }
+        None => {
+            cfg.apps.remove(&app_id);
+            None
+        }
+    };
+    cfg.validate()?;
+    let yaml = cfg.to_yaml()?;
+    let path = Config::path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&path, &yaml)?;
+    service.engine.replace_config(cfg);
+    Ok(Json(json!({
+        "removed": true,
+        "app_id": app_id,
+        "disabled_entity": disabled_entity,
+        "saved": path.to_string_lossy().to_string(),
+    })))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct PinAppRequest {
     pub app_id: String,
     pub plugin: String,
@@ -241,6 +303,7 @@ pub async fn pin_app(
     let mut cfg = service.engine.config();
     let entry = cfg.apps.entry(app_id.clone()).or_default();
     entry.plugin = Some(body.plugin.clone());
+    entry.disabled = false;
     if let Some(entity) = &body.entity {
         entry.entity = if entity.trim().is_empty() {
             None

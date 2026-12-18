@@ -276,7 +276,60 @@ function renderApps(ov) {
     tdRestore.appendChild(actions);
     tr.appendChild(tdRestore);
 
+    // Expander menu column
+    const tdMenu = el("td", "col-menu");
+    const expandBtn = el("button", "menu-btn", "⋯");
+    expandBtn.title = "More actions";
+    expandBtn.setAttribute("aria-label", "More actions");
+    tdMenu.appendChild(expandBtn);
+    tr.appendChild(tdMenu);
+
+    // Expandable row: app details + remove (sends entity back to Discover)
+    const expandRow = document.createElement("tr");
+    expandRow.className = "expand-row hidden";
+    const expandTd = document.createElement("td");
+    expandTd.colSpan = 7;
+    const expandInner = el("div", "expand-inner");
+    const info = el("div", "expand-info");
+    info.appendChild(el("span", null, `plugin ${app.plugin}${app.plugin_version ? ` v${app.plugin_version}` : ""}`));
+    if (app.entity) {
+      info.appendChild(el("span", null, `entity ${app.entity.runtime}:${app.entity.name} (${app.entity.id})`));
+    }
+    if (app.has_restore && app.restore_command) {
+      info.appendChild(
+        el("span", null, `restore cmd (${app.restore_context || "hook"}): ${app.restore_command.join(" ")}`)
+      );
+    }
+    expandInner.appendChild(info);
+    const removeBtn = el("button", "danger", "Remove app → Discover");
+    removeBtn.title = "Remove this app from config so its entity shows up in Discover again";
+    removeBtn.addEventListener("click", () => removeApp(app));
+    expandInner.appendChild(removeBtn);
+    expandTd.appendChild(expandInner);
+    expandRow.appendChild(expandTd);
+
+    expandBtn.addEventListener("click", () => expandRow.classList.toggle("hidden"));
+
     tbody.appendChild(tr);
+    tbody.appendChild(expandRow);
+  }
+}
+
+async function removeApp(app) {
+  try {
+    const res = await postJson("/api/v1/apps/remove", {
+      app_id: app.app_id,
+      plugin: app.plugin,
+      entity: app.entity ? app.entity.name : "",
+    });
+    if (res.disabled_entity) {
+      toast(`Removed '${app.app_id}' — entity '${res.disabled_entity}' now shows up in Discover.`);
+    } else {
+      toast(`Removed '${app.app_id}' from config.`);
+    }
+    await loadOverview();
+  } catch (e) {
+    toast(`Remove failed: ${e.message}`, "err");
   }
 }
 

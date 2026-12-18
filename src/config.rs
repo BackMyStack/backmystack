@@ -63,6 +63,10 @@ pub struct AppOverride {
     pub include_paths: Vec<PathBuf>,
     /// Manual exclude paths, appended to plugin excludes.
     pub exclude_paths: Vec<PathBuf>,
+    /// Suppresses this app/entity: a disabled entity stays unmapped and shows
+    /// up in Discover again so it can be re-added.
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 impl Config {
