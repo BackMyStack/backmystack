@@ -90,13 +90,7 @@ a { color: var(--accent); }
   z-index: 20;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
-.logo {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  display: block;
-  flex: none;
-}
+.logo-full { height: 40px; width: auto; display: block; border-radius: 9px; flex: none; }
 .brand-name { font-size: 17px; font-weight: 700; letter-spacing: 0.01em; }
 .brand-sub { color: var(--muted); font-size: 12px; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
