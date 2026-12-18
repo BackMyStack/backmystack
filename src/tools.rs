@@ -23,6 +23,25 @@ pub struct ToolsStatus {
     pub docker: ToolInfo,
 }
 
+/// Extract a concise version token from a tool's version output, e.g.
+/// `restic 0.19.1 compiled with...` -> `0.19.1`, `rclone v1.76.0-DEV` -> `1.76.0-DEV`.
+pub fn short_version(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|tok| tok.trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | ':')))
+        .find(|tok| {
+            let stripped = tok.strip_prefix('v').or_else(|| tok.strip_prefix('V')).unwrap_or(tok);
+            stripped.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+                && stripped.contains('.')
+        })
+        .map(|tok| {
+            tok.strip_prefix('v')
+                .or_else(|| tok.strip_prefix('V'))
+                .unwrap_or(tok)
+                .to_string()
+        })
+        .unwrap_or_else(|| raw.trim().to_string())
+}
+
 fn probe(binary: &str, version_args: &[&str]) -> ToolInfo {
     let Some(path) = find_in_path(binary) else {
         return ToolInfo::default();
@@ -38,7 +57,7 @@ fn probe(binary: &str, version_args: &[&str]) -> ToolInfo {
             } else {
                 String::from_utf8_lossy(&o.stdout).to_string()
             };
-            text.lines().next().map(|l| l.trim().to_string())
+            text.lines().next().map(|l| short_version(l.trim()))
         });
     ToolInfo {
         found: true,
@@ -224,6 +243,20 @@ fn prompt_yes(question: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_version_extracts_concise_tokens() {
+        assert_eq!(
+            short_version("restic 0.19.1 compiled with go1.26.4-X:nodwarf5 on linux/amd64"),
+            "0.19.1"
+        );
+        assert_eq!(short_version("rclone v1.76.0-DEV"), "1.76.0-DEV");
+        assert_eq!(
+            short_version("rsync  version 3.5.1-g04355d27  protocol version 33"),
+            "3.5.1-g04355d27"
+        );
+        assert_eq!(short_version("Docker version 29.8.2, build 7fc2dff9bc"), "29.8.2");
+    }
 
     #[test]
     fn missing_binary_reports_not_found() {

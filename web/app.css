@@ -497,10 +497,24 @@ main {
 
 .expand-inner > .row { gap: 6px; }
 
-.tools-status { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.tools-status { display: flex; flex-direction: column; gap: 8px; }
+.tool-row {
+  display: grid;
+  grid-template-columns: 90px 170px 1fr;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 12px;
+  background: var(--bg-sunken);
+}
+.tool-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
 .tool-badge.ok { color: var(--ok); border-color: var(--ok); }
 .tool-badge.missing { color: var(--err); border-color: var(--err); }
 .tool-badge.optional-missing { color: var(--muted); border-style: dashed; }
+@media (max-width: 700px) {
+  .tool-row { grid-template-columns: 1fr; gap: 4px; }
+}
 
 .backup-status { display: flex; flex-direction: column; gap: 4px; min-height: 20px; }
 

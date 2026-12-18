@@ -1377,20 +1377,33 @@ function renderToolsStatus(tools) {
   const wrap = $("#tools-status");
   if (!wrap) return;
   wrap.innerHTML = "";
-  const add = (label, info, required) => {
-    const found = info && info.found;
-    const cls = found ? "ok" : required ? "missing" : "optional-missing";
-    const text = found
-      ? `${label} ${info.version || "found"}`
-      : `${label} missing${required ? " (required)" : " (optional)"}`;
-    const badge = el("span", `badge tool-badge ${cls}`, text);
-    if (info && info.path) badge.title = info.path;
-    wrap.appendChild(badge);
-  };
-  add("restic", tools.restic, true);
-  add("rclone", tools.rclone, false);
-  add("rsync", tools.rsync, false);
-  add("docker", tools.docker, false);
+  const rows = [
+    ["restic", "required for backups and restores", true],
+    ["rclone", "optional: needed only for rclone: targets (WebDAV, Drive, etc.)", false],
+    ["rsync", "optional: legacy rsync targets only", false],
+    ["docker", "optional: container discovery", false],
+  ];
+  for (const [name, note, required] of rows) {
+    const info = tools[name] || {};
+    const row = el("div", "tool-row");
+    row.appendChild(el("strong", "tool-name", name));
+    const stateText = info.found
+      ? info.version || "installed"
+      : required
+        ? "missing (required)"
+        : "not installed";
+    const badge = el(
+      "span",
+      `badge tool-badge ${info.found ? "ok" : required ? "missing" : "optional-missing"}`,
+      stateText
+    );
+    if (info.path) badge.title = info.path;
+    row.appendChild(badge);
+    const meta = el("span", "meta", note);
+    if (info.path) meta.title = info.path;
+    row.appendChild(meta);
+    wrap.appendChild(row);
+  }
 }
 
 function renderDefaultRetention() {
