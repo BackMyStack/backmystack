@@ -94,13 +94,8 @@ a { color: var(--accent); }
   width: 38px;
   height: 38px;
   border-radius: 10px;
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: var(--accent-contrast);
-  font-weight: 800;
-  font-size: 13px;
-  letter-spacing: 0.02em;
+  display: block;
+  flex: none;
 }
 .brand-name { font-size: 17px; font-weight: 700; letter-spacing: 0.01em; }
 .brand-sub { color: var(--muted); font-size: 12px; }

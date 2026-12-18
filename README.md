@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/public/bms-logo.svg" width="96" alt="BackMyStack logo"></p>
+
 # BackMyStack
 
 Plugin-driven backups and restores for self hosted apps like Jellyfin, Immich, Vaultwarden, Nextcloud etc
