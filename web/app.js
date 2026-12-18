@@ -1395,6 +1395,25 @@ async function saveConfigPage() {
   }
 }
 
+// ---------- view routing ----------
+const VIEWS = ["apps", "discover", "plugins", "settings"];
+
+function viewFromHash() {
+  const name = (location.hash || "#apps").replace(/^#\/?/, "");
+  return VIEWS.includes(name) ? name : "apps";
+}
+
+function applyView(name) {
+  const view = VIEWS.includes(name) ? name : "apps";
+  for (const v of VIEWS) {
+    $(`#view-${v}`).classList.toggle("hidden", v !== view);
+  }
+  document.querySelectorAll("#main-nav a").forEach((a) => {
+    a.classList.toggle("active", a.dataset.view === view);
+  });
+  if (view === "settings") loadSettingsPage();
+}
+
 // ---------- wiring ----------
 function init() {
   initTheme();
