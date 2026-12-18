@@ -1,8 +1,10 @@
 # backmystack (`bms`)
 
-Simple yet powerful backup tool for all self hosted apps. Powered by Restic and rclone.
+Plugin-driven backups and restores for self hosted apps like Jellyfin, Immich, Vaultwarden, Nextcloud etc
 
-Docs: https://backmystack.github.io/backmystack/
+backmystack is a single-binary backup tool targeted towards self-hosters. It makes it convenient and simple to do backups with plugins and discovery. The core is powered by proven tools like restic and rclone.
+
+Docs: https://backmystack.github.io/backmystack/ (CLI reference: https://backmystack.github.io/backmystack/cli)
 
 Unified, plugin-driven backup CLI and web view for Plain Docker, AppStore OSes
 (CasaOS, Umbrel, Runtipi), Self-PaaS (Coolify, Dokploy) and Proxmox (VMs + LXCs).
@@ -39,16 +41,26 @@ cargo test               # unit + CLI integration tests
 ## CLI
 
 ```sh
-bms backup [app...] [--target <name>] [--dry-run] [--json]
+# Global options: --json (machine-readable), --quiet (no streaming logs), -h/--help, -V/--version
+bms backup [app...] [--target <name>] [--dry-run] [--accept-plugin-upgrade]
 bms restore <app> [--snapshot <id>] [--target <name>] [--yes] [--dry-run] [--skip-verify]
-bms discover [--json]
+bms discover
 bms plugin list
 bms plugin lint [path]
 bms snapshots list [--target <name>]
 bms abort <run-id>
-bms docs export --out docs/reference/actions
+bms docs export [--out <dir>]
+bms config restore [--target-name <name>] [--path <repo>] [--kind <kind>]
+                   [--password-env <var>|--password-file <file>]
+                   [--snapshot <id>] [--yes]
 bms serve [--bind 127.0.0.1] [--port 8787]
+bms service print  [--bind <bind>] [--port <port>]
+bms service install [--bind <bind>] [--port <port>] [--no-start] [--install-deps]
+bms service status
+bms service uninstall
 ```
+
+Full reference (all options, exit codes, environment variables): https://backmystack.github.io/backmystack/cli
 
 ### Exit codes
 

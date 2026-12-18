@@ -4,12 +4,14 @@ title: backmystack
 hero:
   name: backmystack
   text: One backup tool for your self-hosted stack
-  tagline: Plugin-driven backups and restores for Immich, Proxmox, Nextcloud, Jellyfin etc
+  tagline: Plugin-driven backups and restores for self hosted apps like Jellyfin, Immich, Vaultwarden, Nextcloud etc
 ---
 
 # backmystack (`bms`)
 
-`backmystack` is a single-binary backup tool. The CLI shorthand is **`bms`**.
+backmystack is a single-binary backup tool targeted towards self-hosters. It makes it convenient and simple to do backups with plugins and discovery. The core is powered by proven tools like restic and rclone.
+
+The CLI shorthand is **`bms`**. See the [CLI Reference](/cli) for every command and option, and the [Action Reference](/reference/actions/) for the shared CLI/API actions.
 
 ## Prerequisites
 
@@ -45,11 +47,15 @@ bms config restore --snapshot latest --yes
 # 6. Plugins
 bms plugin list
 bms plugin lint
-# 7. Web view + in-app scheduler
+# 7. Web view + in-app scheduler + live reload
 bms serve --port 8787
 # ...or run it unattended as an OS service (systemd/launchd/Task Scheduler)
 bms service install
+# 8. Restore bundled configuration (config.yaml + user plugins) on a fresh install
+bms config restore --target-name restored --path /srv/backups/bms --snapshot latest
 ```
+
+See the [CLI Reference](/cli) for all commands, flags, exit codes and environment variables.
 
 ## Configuration (`~/.config/backmystack/config.yaml`)
 

@@ -108,11 +108,21 @@ pub enum ServiceCmd {
     /// Write the OS service definition, enable and start it.
     Install(ServiceArgs),
     /// Print the generated service definition without installing.
-    Print(ServiceArgs),
+    Print(ServicePrintArgs),
     /// Show the service status.
     Status,
     /// Stop, disable and remove the service definition.
     Uninstall,
+}
+
+#[derive(Args, Debug)]
+pub struct ServicePrintArgs {
+    /// Bind address for `bms serve`.
+    #[arg(long, default_value = "127.0.0.1")]
+    pub bind: String,
+    /// TCP port for `bms serve`.
+    #[arg(long, default_value_t = 8787)]
+    pub port: u16,
 }
 
 #[derive(Args, Debug)]
