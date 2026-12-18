@@ -293,6 +293,23 @@ Settings shows the last configuration backup and a **Restore config…** option:
 - Existing install: requires explicit confirmation, and automatically backs up
   the current configuration to the target as a config-only snapshot first.
 
+CLI: `bms config restore`:
+
+```sh
+# Fresh install: prompt the target repository, keep it as default
+bms config restore --target-name restored --path /srv/backups/bms \
+  --password-file ~/.config/backmystack/restic.pw --snapshot latest
+
+# Existing install: uses the configured default target; confirm overwrite
+bms config restore --yes
+```
+
+Options: `--target-name`, `--path`, `--kind` (default restic), `--password-env`,
+`--password-file`, `--snapshot` (default latest), `--yes`, `--json`.
+Existing config overwrite requires confirmation (interactive prompt or `--yes`)
+and auto-backs-up the current configuration first. After a restore, restart a
+running `bms serve` to reload config/plugins.
+
 API: `POST /api/v1/config/snapshots` (optional prompted target) and
 `POST /api/v1/config/restore` (`{snapshot, yes, target?}`).
 

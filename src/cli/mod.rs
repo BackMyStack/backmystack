@@ -65,6 +65,42 @@ pub enum Commands {
         #[command(subcommand)]
         cmd: ServiceCmd,
     },
+    /// Configuration helpers (restore bundled config.yaml + user plugins).
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConfigCmd {
+    /// Restore config.yaml and user plugins from a backup snapshot.
+    Restore(ConfigRestoreArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ConfigRestoreArgs {
+    /// Target name to use (and keep as default after restore) for a fresh install.
+    #[arg(long)]
+    pub target_name: Option<String>,
+    /// Target repository path/URI (required on a fresh install without targets).
+    #[arg(long)]
+    pub path: Option<String>,
+    /// Target kind when prompting a target (default: restic).
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Env var holding the restic password (default RESTIC_PASSWORD).
+    #[arg(long)]
+    pub password_env: Option<String>,
+    /// File containing the restic password.
+    #[arg(long)]
+    pub password_file: Option<String>,
+    /// Configuration snapshot id (default: latest config-bearing snapshot).
+    #[arg(long)]
+    pub snapshot: Option<String>,
+    /// Confirm overwriting an existing configuration.
+    #[arg(long)]
+    pub yes: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -220,6 +256,11 @@ pub async fn run() -> ExitCode {
         };
     }
 
+    if let Commands::Config { cmd } = &cli.command {
+        let ConfigCmd::Restore(args) = cmd;
+        return run_config_restore(&service, args, cli.json).await;
+    }
+
     let (action_id, params) = match command_to_action(&cli.command) {
         Ok(v) => v,
         Err(e) => {
@@ -338,6 +379,113 @@ fn command_to_action(cmd: &Commands) -> Result<(&'static str, Value)> {
         },
         Commands::Serve(_) => Err(BmsError::Config("serve is not an action".into())),
         Commands::Service { .. } => Err(BmsError::Config("service is not an action".into())),
+        Commands::Config { .. } => Err(BmsError::Config("config is not an action".into())),
+    }
+}
+
+async fn run_config_restore(
+    service: &ActionService,
+    args: &ConfigRestoreArgs,
+    as_json: bool,
+) -> ExitCode {
+    let mut yes = args.yes;
+    let existing = crate::configbundle::existing_user_config();
+    let config = service.engine.config();
+
+    // Build a prompted target for fresh installs / explicit --path usage.
+    let prompted = if args.path.is_some() || args.target_name.is_some() {
+        let Some(path) = args.path.clone().filter(|p| !p.trim().is_empty()) else {
+            eprintln!("error: --path <repository> is required with --target-name");
+            return ExitCode::from(2);
+        };
+        let name = args
+            .target_name
+            .clone()
+            .unwrap_or_else(|| "restored".to_string());
+        let mut options = std::collections::BTreeMap::new();
+        if let Some(env) = &args.password_env {
+            options.insert("password_env".to_string(), env.clone());
+        }
+        if let Some(file) = &args.password_file {
+            options.insert("password_file".to_string(), file.clone());
+        }
+        Some(crate::engine::PromptTarget {
+            name,
+            kind: args.kind.clone().unwrap_or_else(|| "restic".to_string()),
+            path,
+            options,
+            env: Default::default(),
+        })
+    } else {
+        None
+    };
+
+    if prompted.is_none() && config.resolve_target(None).is_err() {
+        eprintln!(
+            "error: no target configured; on a fresh install pass --target-name <name> --path <repo> (e.g. --path /srv/backups/bms)"
+        );
+        return ExitCode::from(2);
+    }
+
+    if existing && !yes && std::io::stdin().is_terminal() {
+        eprintln!(
+            "Restore configuration from {} will overwrite config.yaml and user plugins (current config is backed up first). Continue? [y/N] ",
+            args.snapshot.as_deref().unwrap_or("latest")
+        );
+        let mut answer = String::new();
+        let _ = std::io::stdin().read_line(&mut answer);
+        yes = matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes");
+        if !yes {
+            eprintln!("error: run aborted: restore cancelled by user");
+            return ExitCode::from(130);
+        }
+    }
+
+    let req = crate::engine::ConfigRestoreRequest {
+        target: prompted,
+        snapshot: args
+            .snapshot
+            .clone()
+            .unwrap_or_else(|| "latest".to_string()),
+        yes,
+    };
+    let outcome = service.restore_config(req).await;
+    match outcome {
+        Ok(out) => {
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&out).unwrap_or_default()
+                );
+            } else {
+                println!(
+                    "Configuration restored from snapshot {}",
+                    out.snapshot_id
+                );
+                println!("  target: {}", out.target);
+                if let Some(kept) = &out.prompted_target_kept {
+                    println!("  kept prompted target '{kept}' as default target");
+                }
+                println!(
+                    "  user plugins restored: {}",
+                    if out.plugins_restored.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        out.plugins_restored.join(", ")
+                    }
+                );
+                println!("  verified files: {}", out.verified_files);
+                if let Some(pre) = &out.pre_restore_config_snapshot {
+                    println!("  previous configuration backed up as snapshot: {pre}");
+                }
+                println!("  next: restart bms serve if it is running to reload config and plugins");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(e.exit_code())
+        }
     }
 }
 

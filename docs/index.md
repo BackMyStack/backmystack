@@ -40,6 +40,8 @@ bms snapshots list
 # 5. Preview and run a restore (checksums verified; snapshot-recorded restore behavior)
 bms restore <app> --dry-run
 bms restore <app> --yes
+# Restore configuration (config.yaml + user plugins) from a snapshot
+bms config restore --snapshot latest --yes
 # 6. Plugins
 bms plugin list
 bms plugin lint

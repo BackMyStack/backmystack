@@ -571,6 +571,80 @@ fn config_bundle_backed_up_and_restored_on_fresh_install() {
 }
 
 #[test]
+fn cli_config_restore_fresh_and_existing_install() {
+    // Source install with app + user plugin backed up to a local target.
+    let old = Env::new();
+    let target = old.dir.path().join("backups");
+    let src = old.dir.path().join("source");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("file.txt"), b"original").unwrap();
+    old.write_target_config(
+        &target,
+        &format!(
+            "apps:\n  demo:\n    plugin: demo\n    include_paths:\n      - {}\n",
+            src.display()
+        ),
+    );
+    let (backup, code) = old.run_json(&["backup"]);
+    assert_eq!(code, 0, "backup failed: {backup}");
+    let snap_id = backup["snapshot"]["snapshot_id"].as_str().unwrap().to_string();
+
+    // Fresh install: no config, no plugins, no target.
+    let fresh_root = tempfile::tempdir().unwrap();
+    for sub in ["config", "state", "home"] {
+        fs::create_dir_all(fresh_root.path().join(sub)).unwrap();
+    }
+    let fresh = Env { dir: fresh_root };
+
+    // Without target flags on a fresh install: clear config error (exit 2).
+    let output = fresh
+        .cmd()
+        .args(["config", "restore", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no target configured"));
+
+    // Fresh install restore with prompted target flags.
+    let (restored, code) = fresh.run_json(&[
+        "config",
+        "restore",
+        "--target-name",
+        "restored",
+        "--path",
+        target.to_str().unwrap(),
+        "--kind",
+        "rsync",
+        "--snapshot",
+        &snap_id,
+    ]);
+    assert_eq!(code, 0, "fresh config restore failed: {restored}");
+    assert_eq!(restored["prompted_target_kept"], "restored");
+    assert_eq!(restored["plugins_restored"][0], "demo");
+    assert!(restored["pre_restore_config_snapshot"].is_null());
+
+    let restored_cfg = fs::read_to_string(fresh.config_dir().join("config.yaml")).unwrap();
+    assert!(restored_cfg.contains("default_target: restored"));
+    assert!(fresh.config_dir().join("plugins/demo/plugin.yaml").is_file());
+
+    // Existing install without --yes (non-tty): aborted with 130.
+    let output = fresh
+        .cmd()
+        .args(["config", "restore", "--snapshot", &snap_id, "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(130));
+
+    // Existing install with --yes: success + automatic pre-restore config snapshot.
+    let (restored2, code) = fresh.run_json(&["config", "restore", "--snapshot", &snap_id, "--yes"]);
+    assert_eq!(code, 0, "confirmed config restore failed: {restored2}");
+    assert!(
+        restored2["pre_restore_config_snapshot"].is_string(),
+        "expected pre-restore config snapshot: {restored2}"
+    );
+}
+
+#[test]
 fn help_mentions_bms_shorthand() {
     let env = Env::new();
     let output = env.cmd().args(["--help"]).output().unwrap();
