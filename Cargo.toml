@@ -2,7 +2,7 @@
 name = "backmystack"
 version = "0.1.0"
 edition = "2021"
-description = "Unified, plugin-driven backup CLI and web view across Docker, Podman, Proxmox and AppStore OSes"
+description = "Simple yet powerful backup tool for all self hosted apps. Powered by Restic and rclone."
 license = "MIT"
 
 [lib]

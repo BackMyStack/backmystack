@@ -1,5 +1,9 @@
 # backmystack (`bms`)
 
+Simple yet powerful backup tool for all self hosted apps. Powered by Restic and rclone.
+
+Docs: https://backmystack.github.io/backmystack/
+
 Unified, plugin-driven backup CLI and web view for Plain Docker, AppStore OSes
 (CasaOS, Umbrel, Runtipi), Self-PaaS (Coolify, Dokploy) and Proxmox (VMs + LXCs).
 
