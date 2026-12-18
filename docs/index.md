@@ -24,12 +24,22 @@ needed for `rclone:` targets (WebDAV/Drive/etc.); `rsync` only for legacy
 targets. `bms service install` offers to install missing prerequisites with your
 OS package manager. The web UI Settings page shows tool status badges.
 
-## Install / build
+## Install
 
 ```sh
-cargo build --release
-# binaries: target/release/backmystack and target/release/bms
+# Linux / macOS: prebuilt release binary (no build needed; verifies SHA-256)
+curl -fsSL https://raw.githubusercontent.com/BackMyStack/backmystack/main/install.sh | sh
+
+# Windows (PowerShell)
+powershell -c "irm https://raw.githubusercontent.com/BackMyStack/backmystack/main/install.ps1 | iex"
+
+# Or build from source
+cargo build --release   # binaries: target/release/backmystack and target/release/bms
 ```
+
+Linux (x86_64/aarch64), macOS (Intel/Apple Silicon) and Windows (x64) release
+binaries are attached to every GitHub Release. The install script supports
+`--version <v>`, `--install-dir <dir>`, `BMS_VERSION` and `BMS_INSTALL_DIR`.
 
 ## Quick start
 

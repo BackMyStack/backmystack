@@ -9,17 +9,17 @@ BackMyStack is a single-binary backup tool targeted towards self-hosters. It mak
 ## Install
 
 ```sh
-# Linux: install restic (rclone is optional, needed only for rclone: targets)
-sudo pacman -S restic            # or: sudo apt install restic / brew install restic
+# Linux / macOS: download the prebuilt release binary (no build needed)
+curl -fsSL https://raw.githubusercontent.com/BackMyStack/backmystack/main/install.sh | sh
 
-# Build from source (installs bms and backmystack binaries)
-cargo install --path .           # or: cargo build --release
+# Windows (PowerShell)
+powershell -c "irm https://raw.githubusercontent.com/BackMyStack/backmystack/main/install.ps1 | iex"
 
-# Run unattended as an OS service (systemd user unit / launchd agent / Task Scheduler)
+# Then run unattended as an OS service (systemd user unit / launchd agent / Task Scheduler)
 bms service install              # prompts to install missing restic/rclone, add --install-deps for non-interactive
 ```
 
-Prebuilt Linux/macOS/Windows binaries are attached to GitHub Releases. `bms serve` hosts the web UI, in-app scheduler and live reload at http://127.0.0.1:8787 by default.
+Linux (x86_64/aarch64), macOS (Intel/Apple Silicon) and Windows (x64) binaries are attached to every GitHub Release. The installer verifies SHA-256 checksums and puts `bms` and `backmystack` in `~/.local/bin` (Linux/macOS; `BMS_VERSION` and `BMS_INSTALL_DIR` supported). Alternatively build from source with `cargo install --path .` (or `cargo build --release`). `bms serve` hosts the web UI, in-app scheduler and live reload at http://127.0.0.1:8787 by default.
 
 ## Docs
 
