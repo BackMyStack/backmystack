@@ -10,11 +10,11 @@ use crate::discovery::{
 use crate::error::{BmsError, Result};
 use crate::hooks::exec::DefaultHookRunner;
 use crate::hooks::{HookEnv, HookOutcome, HookRunner};
-use crate::plugin::{PluginManifest, PluginRegistry};
+use crate::plugin::effective::effective_hooks;
+use crate::plugin::{HookSet, PluginManifest, PluginRegistry, RestoreSpec};
 use crate::state::{HookOutcomeSummary, LogSink, RunLock, StateStore};
 use crate::sync::{
-    self, local_snapshot_root, rclone::RcloneBackend, restic::ResticBackend,
-    rsync::RsyncBackend, PullRequest, SnapshotRef, SyncBackend, SyncRequest,
+    self, local_snapshot_root, PullRequest, SnapshotRef, SyncBackend, SyncRequest,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -46,10 +46,7 @@ impl Engine {
             Box::new(ProxmoxDiscoverer),
             Box::new(HostDiscoverer),
         ];
-        let mut backends: BTreeMap<String, Arc<dyn SyncBackend>> = BTreeMap::new();
-        backends.insert("rsync".into(), Arc::new(RsyncBackend));
-        backends.insert("rclone".into(), Arc::new(RcloneBackend));
-        backends.insert("restic".into(), Arc::new(ResticBackend));
+        let backends: BTreeMap<String, Arc<dyn SyncBackend>> = sync::builtin_backends();
         Ok(Self {
             config: RwLock::new(config),
             state,
@@ -215,7 +212,7 @@ impl Engine {
                 container_id: app.entity.as_ref().map(|e| e.id.clone()),
                 dry_run: false,
             };
-            for spec in &app.plugin.hooks.pre_backup {
+            for spec in &app.hooks.pre_backup {
                 check_cancel(token)?;
                 let outcome = self.hooks.run(spec, &env, log).await?;
                 let ok = outcome.success;
@@ -285,7 +282,7 @@ impl Engine {
                     include_paths: a.include_paths.clone(),
                     exclude_paths: a.exclude_paths.clone(),
                     has_restore_command: a.plugin.restore.is_some(),
-                    hooks: hook_descriptions(&a.plugin),
+                    hooks: hook_descriptions(&a.hooks, a.plugin.restore.as_ref()),
                 })
                 .collect(),
         );
@@ -330,7 +327,7 @@ impl Engine {
                 container_id: app.entity.as_ref().map(|e| e.id.clone()),
                 dry_run: false,
             };
-            for spec in &app.plugin.hooks.post_backup {
+            for spec in &app.hooks.post_backup {
                 let outcome = self.hooks.run(spec, &env, log).await?;
                 let ok = outcome.success;
                 let detail = outcome
@@ -436,6 +433,8 @@ impl Engine {
             .as_ref()
             .and_then(|m| plugins.get(&m.plugin))
             .or_else(|| plugins.get(&req.app));
+        let app_override = config.apps.get(&req.app).cloned().unwrap_or_default();
+        let effective = plugin.map(|p| effective_hooks(p, &app_override));
         let container_id = discover_container_id(self, &req.app).await;
 
         let app_stage = root.join("apps").join(&req.app);
@@ -452,8 +451,8 @@ impl Engine {
         let mut restore_ran = false;
 
         // pre_restore hooks
-        if let Some(plugin) = plugin {
-            for spec in &plugin.hooks.pre_restore {
+        if let Some(hooks) = &effective {
+            for spec in &hooks.pre_restore {
                 check_cancel(token)?;
                 let outcome = self.hooks.run(spec, &env("pre_restore"), log).await?;
                 let ok = outcome.success;
@@ -509,8 +508,8 @@ impl Engine {
         }
 
         // post_restore hooks
-        if let Some(plugin) = plugin {
-            for spec in &plugin.hooks.post_restore {
+        if let Some(hooks) = &effective {
+            for spec in &hooks.post_restore {
                 check_cancel(token)?;
                 let outcome = self.hooks.run(spec, &env("post_restore"), log).await?;
                 let ok = outcome.success;
@@ -591,6 +590,8 @@ impl Engine {
             .map(|a| a.plugin.clone())
             .unwrap_or_else(|| req.app.clone());
         let plugin = plugins.get(&plugin_id);
+        let app_override = self.config().apps.get(&req.app).cloned().unwrap_or_default();
+        let effective = plugin.map(|p| effective_hooks(p, &app_override));
 
         let plan = RestorePlan {
             run_id: req.run_id.clone(),
@@ -598,8 +599,9 @@ impl Engine {
             target: target_name.to_string(),
             snapshot: snapshot.clone(),
             files: plan_files,
-            pre_restore: plugin
-                .map(|p| p.hooks.pre_restore.iter().map(|h| h.describe()).collect())
+            pre_restore: effective
+                .as_ref()
+                .map(|h| h.pre_restore.iter().map(|h| h.describe()).collect())
                 .unwrap_or_default(),
             restore_command: plugin
                 .and_then(|p| p.restore.as_ref())
@@ -607,8 +609,9 @@ impl Engine {
             restore_command_context: plugin
                 .and_then(|p| p.restore.as_ref())
                 .map(|r| r.context.as_str().to_string()),
-            post_restore: plugin
-                .map(|p| p.hooks.post_restore.iter().map(|h| h.describe()).collect())
+            post_restore: effective
+                .as_ref()
+                .map(|h| h.post_restore.iter().map(|h| h.describe()).collect())
                 .unwrap_or_default(),
             verified_files,
             checksum_verified: !req.skip_verify,
@@ -682,19 +685,19 @@ fn select_snapshot(snapshots: &[SnapshotRef], requested: Option<&str>) -> Result
     }
 }
 
-fn hook_descriptions(plugin: &PluginManifest) -> Vec<String> {
+fn hook_descriptions(hooks: &HookSet, restore: Option<&RestoreSpec>) -> Vec<String> {
     let mut out = Vec::new();
-    for (phase, hooks) in [
-        ("pre_backup", &plugin.hooks.pre_backup),
-        ("post_backup", &plugin.hooks.post_backup),
-        ("pre_restore", &plugin.hooks.pre_restore),
-        ("post_restore", &plugin.hooks.post_restore),
+    for (phase, list) in [
+        ("pre_backup", &hooks.pre_backup),
+        ("post_backup", &hooks.post_backup),
+        ("pre_restore", &hooks.pre_restore),
+        ("post_restore", &hooks.post_restore),
     ] {
-        for h in hooks {
+        for h in list {
             out.push(format!("{phase}:{}", h.describe()));
         }
     }
-    if let Some(r) = &plugin.restore {
+    if let Some(r) = restore {
         out.push(format!("restore:{}:{}", r.context.as_str(), r.command.join(" ")));
     }
     out
@@ -714,8 +717,8 @@ fn plan_app(app: &ResolvedApp) -> PlanApp {
         include_paths: app.include_paths.clone(),
         exclude_paths: app.exclude_paths.clone(),
         using_fallback: app.using_fallback,
-        pre_backup: app.plugin.hooks.pre_backup.iter().map(|h| h.describe()).collect(),
-        post_backup: app.plugin.hooks.post_backup.iter().map(|h| h.describe()).collect(),
+        pre_backup: app.hooks.pre_backup.iter().map(|h| h.describe()).collect(),
+        post_backup: app.hooks.post_backup.iter().map(|h| h.describe()).collect(),
         restore_command: app.plugin.restore.as_ref().map(|r| r.command.clone()),
     }
 }
@@ -888,12 +891,14 @@ mod tests {
     fn plan_app_lists_hooks_and_restore() {
         let reg = PluginRegistry::load(&[]).unwrap();
         let manifest = reg.get("postgres").unwrap().clone();
+        let hooks = effective_hooks(&manifest, &Default::default());
         let app = ResolvedApp {
             app_id: "postgres".into(),
             entity: None,
             plugin: manifest,
             include_paths: vec![PathBuf::from("/var/lib/postgresql")],
             exclude_paths: Vec::new(),
+            hooks,
             using_fallback: false,
         };
         let plan = plan_app(&app);

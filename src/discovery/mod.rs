@@ -11,7 +11,8 @@ pub use proxmox::ProxmoxDiscoverer;
 
 use crate::config::Config;
 use crate::error::Result;
-use crate::plugin::{PluginManifest, PluginRegistry};
+use crate::plugin::effective::effective_hooks;
+use crate::plugin::{HookSet, PluginManifest, PluginRegistry};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -88,6 +89,10 @@ pub struct ResolvedApp {
     pub plugin: PluginManifest,
     pub include_paths: Vec<PathBuf>,
     pub exclude_paths: Vec<PathBuf>,
+    /// Effective hooks for this app instance (plugin hooks merged with app
+    /// override hooks / preset hook_options).
+    #[serde(default)]
+    pub hooks: HookSet,
     /// True when resolved by a fallback plugin (e.g. `docker-generic`).
     #[serde(default)]
     pub using_fallback: bool,
@@ -123,6 +128,31 @@ pub async fn discover_all(discoverers: &[Box<dyn Discoverer>]) -> Result<Vec<Dis
 ///
 /// Additionally, `config.apps` entries that declare a plugin without an entity
 /// produce standalone apps backed purely by manual paths.
+/// Slug used as an app id for auto-resolved entities.
+fn entity_slug(entity: &DiscoveredEntity) -> String {
+    let from_name = slugify(&entity.name);
+    if !from_name.is_empty() {
+        return from_name;
+    }
+    let from_id = slugify(&entity.id);
+    if from_id.is_empty() {
+        "app".to_string()
+    } else {
+        from_id
+    }
+}
+
+/// Ensure a unique app id by appending `-2`, `-3`, ... on collision.
+fn unique_app_id(base: &str, apps: &[ResolvedApp]) -> String {
+    let mut candidate = base.to_string();
+    let mut n = 2;
+    while apps.iter().any(|a| a.app_id == candidate) {
+        candidate = format!("{base}-{n}");
+        n += 1;
+    }
+    candidate
+}
+
 pub struct PluginMatcher;
 
 impl PluginMatcher {
@@ -196,9 +226,13 @@ impl PluginMatcher {
                     let app_id = config
                         .apps
                         .iter()
-                        .find(|(_, ov)| ov.plugin.as_deref() == Some(pin.as_str()) && ov.entity.is_none())
+                        .find(|(_, ov)| {
+                            !ov.disabled
+                                && ov.plugin.as_deref() == Some(pin.as_str())
+                                && ov.entity.is_none()
+                        })
                         .map(|(k, _)| k.clone())
-                        .unwrap_or_else(|| plugin.id.clone());
+                        .unwrap_or_else(|| unique_app_id(&entity_slug(entity), &apps));
                     let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
                     apps.push(build_app(&app_id, Some(entity.clone()), plugin, &ov));
                     continue;
@@ -213,7 +247,9 @@ impl PluginMatcher {
                 continue;
             }
             if let Some(plugin) = match_entity(entity, plugins) {
-                // Attach to a standalone manual app for the same plugin if present.
+                // Attach to a standalone manual app for the same plugin if present
+                // (config key wins as the app id), otherwise derive the app id
+                // from the entity so multiple instances never collide.
                 if let Some(idx) = apps
                     .iter()
                     .position(|a| a.entity.is_none() && a.plugin.id == plugin.id)
@@ -222,8 +258,9 @@ impl PluginMatcher {
                     let ov_for = config.apps.get(&app_id).cloned().unwrap_or_default();
                     apps[idx] = build_app(&app_id, Some(entity.clone()), plugin, &ov_for);
                 } else {
-                    let ov = config.apps.get(&plugin.id).cloned().unwrap_or_default();
-                    apps.push(build_app(&plugin.id, Some(entity.clone()), plugin, &ov));
+                    let app_id = unique_app_id(&entity_slug(entity), &apps);
+                    let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
+                    apps.push(build_app(&app_id, Some(entity.clone()), plugin, &ov));
                 }
             } else {
                 unmatched.push(idx);
@@ -252,20 +289,7 @@ impl PluginMatcher {
             };
             match fallback {
                 Some(plugin) => {
-                    let base = {
-                        let s = slugify(&entity.name);
-                        if s.is_empty() {
-                            slugify(&entity.id)
-                        } else {
-                            s
-                        }
-                    };
-                    let mut app_id = base.clone();
-                    let mut n = 2;
-                    while apps.iter().any(|a| a.app_id == app_id) {
-                        app_id = format!("{base}-{n}");
-                        n += 1;
-                    }
+                    let app_id = unique_app_id(&entity_slug(entity), &apps);
                     let ov = config.apps.get(&app_id).cloned().unwrap_or_default();
                     let mut app = build_app(&app_id, Some(entity.clone()), plugin, &ov);
                     app.using_fallback = true;
@@ -311,6 +335,7 @@ fn build_app(
         plugin: plugin.clone(),
         include_paths,
         exclude_paths,
+        hooks: effective_hooks(plugin, ov),
         using_fallback: false,
     }
 }
@@ -488,7 +513,8 @@ mod tests {
             PluginMatcher::resolve(&[entity("immich_server", "ghcr.io/immich-app/immich-server:release")], &reg, &cfg);
         assert!(warnings.is_empty());
         assert_eq!(apps.len(), 1);
-        assert_eq!(apps[0].app_id, "immich");
+        assert_eq!(apps[0].app_id, "immich_server");
+        assert_eq!(apps[0].plugin.id, "immich");
         assert_eq!(apps[0].include_paths, vec![PathBuf::from("/srv/app/upload")]);
         // Plugin excludes are remapped from container destination to host source.
         assert_eq!(
@@ -507,7 +533,8 @@ mod tests {
         let mut e = entity("weird", "unknown/image:1");
         e.labels.insert("backmystack.plugin".into(), "postgres".into());
         let (apps, _) = PluginMatcher::resolve(&[e], &reg, &cfg);
-        assert_eq!(apps[0].app_id, "postgres");
+        assert_eq!(apps[0].app_id, "weird");
+        assert_eq!(apps[0].plugin.id, "postgres");
     }
 
     #[test]
@@ -547,6 +574,8 @@ mod tests {
                 include_paths: Vec::new(),
                 exclude_paths: Vec::new(),
                 disabled: true,
+                hooks: None,
+                hook_options: Default::default(),
             },
         );
         let (apps, warnings) =
@@ -554,6 +583,24 @@ mod tests {
         assert!(apps.is_empty(), "disabled entity must not resolve: {:?}", apps);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("disabled in config"));
+    }
+
+    #[test]
+    fn multiple_instances_get_entity_derived_unique_app_ids() {
+        let reg = PluginRegistry::load(&[]).unwrap();
+        let cfg = Config::default();
+        let (apps, _) = PluginMatcher::resolve(
+            &[
+                entity("postgres-main", "postgres:16"),
+                entity("postgres-main", "postgres:15"),
+            ],
+            &reg,
+            &cfg,
+        );
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].app_id, "postgres-main");
+        assert_eq!(apps[1].app_id, "postgres-main-2");
+        assert!(apps.iter().all(|a| a.plugin.id == "postgres"));
     }
 
     #[test]
@@ -578,6 +625,8 @@ mod tests {
                 include_paths: vec![PathBuf::from("/custom/pg")],
                 exclude_paths: vec![PathBuf::from("/custom/pg/junk")],
                 disabled: false,
+                hooks: None,
+                hook_options: Default::default(),
             },
         );
         let (apps, _) =

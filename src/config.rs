@@ -1,6 +1,7 @@
 //! Configuration loading (`~/.config/backmystack/config.yaml`).
 
 use crate::error::{BmsError, Result};
+use crate::plugin::{presets, HookSet, PresetKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -170,6 +171,13 @@ pub struct AppOverride {
     /// up in Discover again so it can be re-added.
     #[serde(default)]
     pub disabled: bool,
+    /// Full per-app hook override; when set it replaces the plugin's hook set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<HookSet>,
+    /// Per-app preset option overrides keyed by preset name (`pg_dump`,
+    /// `mysqldump`, `vzdump`). Merged over the plugin preset options.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hook_options: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Config {
@@ -218,6 +226,23 @@ impl Config {
                 return Err(BmsError::Config(format!(
                     "default_target '{def}' is not defined in targets"
                 )));
+            }
+        }
+        for (name, ov) in &self.apps {
+            for (preset_name, opts) in &ov.hook_options {
+                let kind = match preset_name.as_str() {
+                    "pg_dump" => PresetKind::PgDump,
+                    "mysqldump" => PresetKind::MysqlDump,
+                    "vzdump" => PresetKind::Vzdump,
+                    other => {
+                        return Err(BmsError::Config(format!(
+                            "app '{name}' hook_options: unknown preset '{other}' (expected pg_dump, mysqldump or vzdump)"
+                        )))
+                    }
+                };
+                presets::validate_preset(kind, opts).map_err(|e| {
+                    BmsError::Config(format!("app '{name}' hook_options.{preset_name}: {e}"))
+                })?;
             }
         }
         for (name, sched) in &self.schedules {
@@ -332,6 +357,20 @@ mod tests {
         cfg.default_target = Some("nas".into());
         let (name, _) = cfg.resolve_target(None).unwrap();
         assert_eq!(name, "nas");
+    }
+
+    #[test]
+    fn app_hook_options_and_hook_overrides_parse() {
+        let yaml = "apps:\n  immich:\n    plugin: immich\n    hook_options:\n      pg_dump:\n        database: immich_prod\n    hooks:\n      pre_backup:\n        - kind: preset\n          name: pg_dump\n          options:\n            database: custom\n";
+        let cfg = Config::from_yaml(yaml).unwrap();
+        let ov = &cfg.apps["immich"];
+        assert_eq!(
+            ov.hook_options["pg_dump"]["database"],
+            "immich_prod".to_string()
+        );
+        assert!(ov.hooks.is_some());
+        let bad = "apps:\n  immich:\n    hook_options:\n      nope: {}\n";
+        assert!(Config::from_yaml(bad).is_err());
     }
 
     #[test]

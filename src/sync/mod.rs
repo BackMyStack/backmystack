@@ -11,7 +11,23 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
+
+/// Built-in sync backend registry.
+///
+/// This is the modular extension point for future storage backends: implement
+/// [`SyncBackend`], add it here, and set `targets.<name>.kind` to its `kind()`
+/// value. The web UI exposes `restic` only; other kinds remain available in
+/// config for compatibility or future backends.
+pub fn builtin_backends() -> std::collections::BTreeMap<String, Arc<dyn SyncBackend>> {
+    let mut backends: std::collections::BTreeMap<String, Arc<dyn SyncBackend>> =
+        std::collections::BTreeMap::new();
+    backends.insert("rsync".into(), Arc::new(rsync::RsyncBackend));
+    backends.insert("rclone".into(), Arc::new(rclone::RcloneBackend));
+    backends.insert("restic".into(), Arc::new(restic::ResticBackend));
+    backends
+}
 
 /// Snapshot directory name: `<YYYY-MM-DDTHH-MM-SSZ>_<ulid>`.
 pub fn snapshot_dir_name(ts: DateTime<Utc>, ulid: &str) -> String {

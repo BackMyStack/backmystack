@@ -148,8 +148,9 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
                 "has_restore": app.plugin.restore.is_some(),
                 "restore_command": app.plugin.restore.as_ref().map(|r| r.command.clone()),
                 "restore_context": app.plugin.restore.as_ref().map(|r| r.context.as_str()),
-                "pre_backup": app.plugin.hooks.pre_backup.iter().map(|h| h.describe()).collect::<Vec<_>>(),
-                "post_backup": app.plugin.hooks.post_backup.iter().map(|h| h.describe()).collect::<Vec<_>>(),
+                "pre_backup": app.hooks.pre_backup.iter().map(|h| h.describe()).collect::<Vec<_>>(),
+                "post_backup": app.hooks.post_backup.iter().map(|h| h.describe()).collect::<Vec<_>>(),
+                "override": config.apps.get(&app.app_id),
                 "last_backup": last.map(|s| json!({
                     "snapshot_id": s.id,
                     "run_id": s.run_id,
@@ -277,6 +278,12 @@ pub struct PinAppRequest {
     pub include_paths: Option<Vec<String>>,
     #[serde(default)]
     pub exclude_paths: Option<Vec<String>>,
+    /// Per-app preset option overrides (merged over plugin preset defaults).
+    #[serde(default)]
+    pub hook_options: Option<BTreeMap<String, BTreeMap<String, String>>>,
+    /// Full per-app hook override (replaces plugin hooks).
+    #[serde(default)]
+    pub hooks: Option<crate::plugin::HookSet>,
 }
 
 /// Pin an entity (or manual app) to a plugin in the config file.
@@ -316,6 +323,12 @@ pub async fn pin_app(
     }
     if let Some(paths) = body.exclude_paths {
         entry.exclude_paths = paths.into_iter().map(std::path::PathBuf::from).collect();
+    }
+    if let Some(hook_options) = body.hook_options {
+        entry.hook_options = hook_options;
+    }
+    if let Some(hooks) = body.hooks {
+        entry.hooks = Some(hooks);
     }
     cfg.validate()?;
     let yaml = cfg.to_yaml()?;

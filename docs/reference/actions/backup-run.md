@@ -45,7 +45,7 @@ Body/query parameters are JSON matching the CLI flags (`dry_run`, `target`, `app
   "snapshot_path": "/srv/backups/nas/2026-01-01T00-00-00Z_01ARZ3NDEKTSV4RRFFQ69G5FAV",
   "apps": [
     {
-      "app_id": "postgres",
+      "app_id": "postgres-db",
       "plugin": "postgres",
       "entity": null,
       "include_paths": ["/var/lib/postgresql"],

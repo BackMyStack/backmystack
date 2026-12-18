@@ -505,3 +505,5 @@ main {
   font-weight: 700;
 }
 @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
+
+.expand-inner > .row { gap: 6px; }

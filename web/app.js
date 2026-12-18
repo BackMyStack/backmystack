@@ -349,10 +349,19 @@ function renderApps(ov) {
       );
     }
     expandInner.appendChild(info);
+    const expandActions = el("div", "row");
+    const editBtn = el("button", null, "Edit app");
+    editBtn.title = "Edit plugin pin, entity and include/exclude overrides in config.yaml";
+    editBtn.addEventListener("click", () => {
+      expandRow.classList.add("hidden");
+      openEditApp(app);
+    });
+    expandActions.appendChild(editBtn);
     const removeBtn = el("button", "danger", "Remove app → Discover");
     removeBtn.title = "Remove this app from config so its entity shows up in Discover again";
     removeBtn.addEventListener("click", () => removeApp(app));
-    expandInner.appendChild(removeBtn);
+    expandActions.appendChild(removeBtn);
+    expandInner.appendChild(expandActions);
     expandTd.appendChild(expandInner);
     expandRow.appendChild(expandTd);
 
@@ -397,11 +406,39 @@ function showAddStep(step) {
 
 function openAddApp() {
   state.addPluginId = null;
+  state.addEditingAppId = null;
+  $("#add-app-title").textContent = "Add application";
   $("#add-app-status").textContent = "";
   $("#add-plugin-status").textContent = "";
   renderAddPicker();
   showAddStep("add-step-plugin");
   showModal("modal-add-app");
+}
+
+function openEditApp(app) {
+  state.addPluginId = app.plugin;
+  state.addEditingAppId = app.app_id;
+  $("#add-app-status").textContent = "";
+  $("#add-plugin-status").textContent = "";
+  $("#add-app-title").textContent = `Edit application · ${app.app_id}`;
+  const ov = app.override || {};
+  showAddAppConfig(app.plugin, app.app_id, {
+    editing: true,
+    entity: app.entity ? app.entity.name : ov.entity || "",
+    includeText: (ov.include_paths || []).join("\n"),
+    excludeText: (ov.exclude_paths || []).join("\n"),
+  });
+  showModal("modal-add-app");
+}
+
+function currentAddForm() {
+  const appIdInput = $("#add-app-id");
+  return {
+    entity: $("#add-app-entity").value || "",
+    includeText: $("#add-app-include").value,
+    excludeText: $("#add-app-exclude").value,
+    appId: appIdInput.readOnly ? appIdInput.value : undefined,
+  };
 }
 
 function renderAddPicker() {
@@ -417,7 +454,17 @@ function renderAddPicker() {
     if (p.has_restore) badges.appendChild(el("span", "badge ok", "restore"));
     badges.appendChild(el("span", "badge", p.builtin ? "built-in" : "repo"));
     card.appendChild(badges);
-    card.addEventListener("click", () => showAddAppConfig(p.id));
+    card.addEventListener("click", () => {
+      if (state.addEditingAppId) {
+        const current = currentAddForm();
+        showAddAppConfig(p.id, state.addEditingAppId, {
+          editing: true,
+          ...current,
+        });
+      } else {
+        showAddAppConfig(p.id);
+      }
+    });
     grid.appendChild(card);
   }
   const custom = el("div", "pick-card custom");
@@ -429,16 +476,26 @@ function renderAddPicker() {
   grid.appendChild(custom);
 }
 
-function showAddAppConfig(pluginId, presetAppId) {
+function showAddAppConfig(pluginId, presetAppId, opts = {}) {
   const ov = state.overview;
   const plugin = (ov?.plugins || []).find((p) => p.id === pluginId);
   if (!plugin) {
     toast(`Plugin '${pluginId}' not found`, "err");
     return;
   }
+  const editing = !!opts.editing || !!state.addEditingAppId;
   state.addPluginId = pluginId;
+  state.addEditingAppId = editing ? presetAppId || state.addEditingAppId : null;
   $("#add-config-plugin").textContent = plugin.name ? `${plugin.name} (${plugin.id})` : plugin.id;
-  $("#add-app-id").value = presetAppId || sanitizeSlug(plugin.id);
+  $("#add-app-title").textContent = editing
+    ? `Edit application · ${state.addEditingAppId}`
+    : "Add application";
+
+  const appIdInput = $("#add-app-id");
+  appIdInput.value =
+    presetAppId || (editing ? state.addEditingAppId : "") || sanitizeSlug(plugin.id);
+  appIdInput.readOnly = editing;
+  $("#add-app-save").textContent = editing ? "Save changes" : "Add app to config";
 
   const select = $("#add-app-entity");
   select.innerHTML = "";
@@ -450,28 +507,39 @@ function showAddAppConfig(pluginId, presetAppId) {
     opt.value = e.name;
     select.appendChild(opt);
   }
+  if (opts.entity) {
+    select.value = opts.entity;
+    if (select.value !== opts.entity) {
+      const opt = el("option", null, `${opts.entity} (not discovered)`);
+      opt.value = opts.entity;
+      select.appendChild(opt);
+      select.value = opts.entity;
+    }
+  }
 
   const includeInput = $("#add-app-include");
   const excludeInput = $("#add-app-exclude");
   const hint = $("#add-app-paths-hint");
   const pluginIncludes = (plugin.include_paths || []).filter((p) => p !== "*");
+  const pluginExcludes = plugin.exclude_paths || [];
 
-  const applyPathsForEntity = () => {
-    if (select.value) {
-      includeInput.value = "";
-      includeInput.placeholder = "leave empty to auto-map container mounts to host paths";
-      hint.textContent =
-        "Entity selected: leave include paths empty to auto-resolve mounts to host paths, or enter explicit host paths.";
-    } else {
-      includeInput.value = pluginIncludes.join("\n");
-      includeInput.placeholder = "/path/on/host";
-      hint.textContent =
-        "No entity: enter the host paths to back up (plugin defaults shown, edit as needed).";
-    }
-    excludeInput.value = (plugin.exclude_paths || []).join("\n");
+  // Empty means "inherit plugin defaults / auto-map mounts"; only explicit
+  // values are stored as per-app overrides in config.yaml.
+  includeInput.value = opts.includeText || "";
+  excludeInput.value = opts.excludeText || "";
+
+  const updateHint = () => {
+    includeInput.placeholder = pluginIncludes.length
+      ? `inherit plugin defaults (${pluginIncludes.join(", ")}) or auto-map mounts`
+      : "inherit plugin defaults or enter host paths";
+    excludeInput.placeholder = pluginExcludes.length
+      ? `inherit plugin defaults (${pluginExcludes.join(", ")})`
+      : "optional extra host exclude paths";
+    hint.textContent =
+      "Leave empty to inherit plugin defaults and discovery mount mapping. Enter paths only to override for this app (saved in config.yaml).";
   };
-  select.onchange = applyPathsForEntity;
-  applyPathsForEntity();
+  select.onchange = updateHint;
+  updateHint();
   $("#add-app-status").textContent = "";
   showAddStep("add-step-config");
 }
@@ -500,7 +568,8 @@ async function saveAddApp() {
   status.textContent = "saving…";
   try {
     const res = await postJson("/api/v1/apps/pin", payload);
-    toast(`Added '${res.app_id}' with plugin '${res.plugin}' → ${res.saved}`);
+    const verb = state.addEditingAppId ? "Updated" : "Added";
+    toast(`${verb} '${res.app_id}' with plugin '${res.plugin}' → ${res.saved}`);
     hideModal("modal-add-app");
     await loadOverview();
   } catch (e) {
@@ -537,7 +606,12 @@ async function createCustomPlugin() {
     });
     toast(`Saved ${res.saved}`);
     await loadOverview();
-    showAddAppConfig(id);
+    if (state.addEditingAppId) {
+      const current = currentAddForm();
+      showAddAppConfig(id, state.addEditingAppId, { editing: true, ...current });
+    } else {
+      showAddAppConfig(id);
+    }
   } catch (e) {
     status.textContent = `error: ${e.message}`;
   }

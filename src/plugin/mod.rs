@@ -1,5 +1,6 @@
 //! Declarative plugin manifests: schema, loader (built-in + user), validator/lint.
 
+pub mod effective;
 pub mod presets;
 
 use crate::config::{config_dir, expand_tilde};
@@ -362,17 +363,38 @@ pub struct PluginRegistry {
 
 impl PluginRegistry {
     /// Load built-in plugins plus user plugins from default locations.
+    ///
+    /// Layering (later wins): embedded built-ins -> repo/source plugins dir ->
+    /// user config dir (`~/.config/backmystack/plugins`) -> extra dirs.
     pub fn load(extra_dirs: &[PathBuf]) -> Result<Self> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        // Repository-local plugins (or the user config dir when installed
+        // outside the source tree).
+        dirs.push(repo_plugins_dir());
+        // User config plugins always win over the source tree.
+        let config_plugins = config_dir().join("plugins");
+        if !dirs.contains(&config_plugins) {
+            dirs.push(config_plugins);
+        }
+        for d in extra_dirs {
+            if !dirs.contains(d) {
+                dirs.push(d.clone());
+            }
+        }
+        Self::load_from_dirs(&dirs)
+    }
+
+    /// Load embedded built-ins, then each directory in order (later overrides
+    /// earlier). Exposed for tests and programmatic registries.
+    pub fn load_from_dirs(dirs: &[PathBuf]) -> Result<Self> {
         let mut reg = Self::default();
-        // Built-ins first; user manifests with the same id override them.
         for (name, yaml) in BUILTIN_PLUGINS {
             let manifest = parse_manifest(yaml)
                 .map_err(|e| BmsError::PluginInvalid(format!("built-in plugin '{name}': {e}")))?;
-            let issues = validate_manifest(&manifest);
-            let errors: Vec<_> = issues
-                .iter()
+            let errors: Vec<_> = validate_manifest(&manifest)
+                .into_iter()
                 .filter(|i| i.severity == Severity::Error)
-                .map(|i| i.message.clone())
+                .map(|i| i.message)
                 .collect();
             if !errors.is_empty() {
                 return Err(BmsError::PluginInvalid(format!(
@@ -383,20 +405,17 @@ impl PluginRegistry {
             reg.plugins.insert(manifest.id.clone(), manifest);
         }
 
-        let mut dirs: Vec<PathBuf> = vec![config_dir().join("plugins")];
-        dirs.extend(extra_dirs.iter().cloned());
-        // Repository-local plugins directory (or user config dir when installed
-        // outside the source tree), loaded last so manifests added from the web
-        // UI override built-ins immediately.
-        let repo_dir = repo_plugins_dir();
-        if repo_dir.is_dir() && !dirs.contains(&repo_dir) {
-            dirs.push(repo_dir);
-        }
+        let mut seen: Vec<PathBuf> = Vec::new();
         for dir in dirs {
             if !dir.is_dir() {
                 continue;
             }
-            let entries = std::fs::read_dir(&dir)
+            let canonical = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+            if seen.contains(&canonical) {
+                continue;
+            }
+            seen.push(canonical);
+            let entries = std::fs::read_dir(dir)
                 .map_err(|e| BmsError::PluginInvalid(format!("read plugin dir {}: {e}", dir.display())))?;
             let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
             paths.sort();
@@ -448,15 +467,66 @@ impl PluginRegistry {
         self.sources.get(id)
     }
 
-    /// Lint all loaded plugins.
+    /// Lint all loaded plugins, including cross-plugin matcher overlap warnings.
     pub fn lint_all(&self) -> Vec<LintReport> {
-        self.plugins
+        let mut reports: Vec<LintReport> = self
+            .plugins
             .values()
             .map(|m| LintReport {
                 plugin: Some(m.id.clone()),
                 issues: validate_manifest(m),
             })
-            .collect()
+            .collect();
+
+        // Cross-plugin overlap detection: duplicate matchers are resolved
+        // deterministically by lowest plugin id, but are usually a mistake.
+        type MatcherFn = fn(&PluginManifest) -> Vec<String>;
+        let checks: [(&str, MatcherFn); 4] = [
+            ("image", |p| p.matchers.images.clone()),
+            ("container name", |p| p.matchers.container_names.clone()),
+            ("host path", |p| {
+                p.matchers
+                    .host_paths
+                    .iter()
+                    .map(|x| x.to_string_lossy().to_string())
+                    .collect()
+            }),
+            ("appstore", |p| {
+                p.matchers.appstore.iter().cloned().collect()
+            }),
+        ];
+        for (label, getter) in checks {
+            let mut owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for plugin in self.plugins.values() {
+                for value in getter(plugin) {
+                    owners.entry(value).or_default().push(plugin.id.clone());
+                }
+            }
+            for report in reports.iter_mut() {
+                let Some(plugin) = self.plugins.get(report.plugin.as_deref().unwrap_or("")) else {
+                    continue;
+                };
+                for value in getter(plugin) {
+                    if let Some(ids) = owners.get(&value) {
+                        if ids.len() > 1 {
+                            report.issues.push(LintIssue {
+                                severity: Severity::Warning,
+                                message: format!(
+                                    "{label} matcher '{value}' is also declared by plugin(s) {}; lowest plugin id wins",
+                                    ids.iter()
+                                        .filter(|id| *id != &plugin.id)
+                                        .cloned()
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ),
+                                plugin: Some(plugin.id.clone()),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        reports
     }
 
     /// JSON Schema for plugin manifests.
@@ -537,6 +607,41 @@ mod tests {
                 assert_eq!(report.warnings(), 0, "unexpected warnings: {:?}", report);
             }
         }
+    }
+
+    #[test]
+    fn later_dirs_override_earlier_ones() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let manifest = |name: &str| {
+            format!(
+                "api_version: v1\nid: custom\nname: {name}\nmatchers:\n  images: [custom]\ninclude_paths: [/data]\n"
+            )
+        };
+        std::fs::create_dir_all(a.path().join("custom")).unwrap();
+        std::fs::write(a.path().join("custom/plugin.yaml"), manifest("From Repo")).unwrap();
+        std::fs::create_dir_all(b.path().join("custom")).unwrap();
+        std::fs::write(b.path().join("custom/plugin.yaml"), manifest("From Config")).unwrap();
+        let reg = PluginRegistry::load_from_dirs(&[a.path().to_path_buf(), b.path().to_path_buf()]).unwrap();
+        assert_eq!(reg.get("custom").unwrap().name, "From Config");
+    }
+
+    #[test]
+    fn lint_warns_on_overlapping_matchers() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("dup")).unwrap();
+        std::fs::write(
+            dir.path().join("dup/plugin.yaml"),
+            "api_version: v1\nid: dup\nname: Dup\nmatchers:\n  images: [postgres]\ninclude_paths: [/data]\n",
+        )
+        .unwrap();
+        let reg = PluginRegistry::load_from_dirs(&[dir.path().to_path_buf()]).unwrap();
+        let reports = reg.lint_all();
+        let dup = reports.iter().find(|r| r.plugin.as_deref() == Some("dup")).unwrap();
+        assert!(dup
+            .issues
+            .iter()
+            .any(|i| i.severity == Severity::Warning && i.message.contains("also declared by")));
     }
 
     #[test]

@@ -108,8 +108,11 @@ Plain, browsable layout, restorable without backmystack:
 
 Built-ins live in `plugins/<app-id>/plugin.yaml` and are embedded in the binary
 (`postgres`, `immich`, `proxmox-lxc`, `nextcloud`, `jellyfin`, `paperless-ngx`,
-`docker-generic`); user manifests in
-`~/.config/backmystack/plugins/<app-id>/plugin.yaml` override them.
+`docker-generic`). Plugin manifests are loaded in layers (later wins): embedded
+built-ins -> repo/source `plugins/` -> `~/.config/backmystack/plugins/` ->
+`plugin_dirs`. So user config manifests always override the source tree and the
+embedded defaults; duplicate matchers across plugins are reported as lint
+warnings (lowest plugin id wins deterministically).
 
 `docker-generic` is a **fallback plugin**: its matcher sets `fallback: true` and
 `runtimes: [docker, podman]`, so it only resolves containers that no specific
@@ -136,6 +139,34 @@ restore:
 During `bms restore`, data files are copied back first, then the plugin's
 `restore` command runs (if declared), then `post_restore` hooks rehydrate
 databases/services.
+
+### App identity and overrides
+
+- Auto-resolved apps get an **entity-derived app id** (container/LXC/host name
+  slug, deduped with `-2`, ...), so two instances of the same plugin never
+  collide; explicitly configured `apps.<id>` entries keep their config key.
+- `config.yaml` app entries store only deliberate differences from the plugin:
+  empty `include_paths` inherits plugin defaults and mount mapping; non-empty
+  replaces them. Plugin `exclude_paths` still apply (remapped to host sources)
+  and app `exclude_paths` are appended.
+- Per-app hook tuning without copying a plugin:
+
+```yaml
+apps:
+  immich_server:
+    plugin: immich
+    hook_options:
+      pg_dump:
+        database: immich_prod
+    # or replace the plugin hook set entirely:
+    # hooks:
+    #   pre_backup: [...]
+    #   post_backup: []
+```
+
+- Web UI row expander: **Edit app** edits plugin pin, entity and
+  include/exclude overrides (empty fields inherit defaults); **Remove app** sends
+  the entity back to Discover.
 
 ## Run as a service (unattended scheduler + web UI)
 
@@ -187,6 +218,19 @@ to the CLI, sharing the same `ActionService` and file-backed state
 - `POST /api/v1/runs/<id>/abort`, `GET /api/v1/runs/<id>/events` (SSE replay + live)
 - `GET /api/v1/plugins`, `GET/PUT /api/v1/plugins/<id>` (edit manifests)
 - `GET/PUT /api/v1/config` (targets, path overrides)
+
+## Code layout and extension points
+
+- `src/plugin/` - manifest schema, loader (layered dirs), lint; `effective.rs` merges plugin defaults with per-app hook overrides
+- `src/discovery/` - runtime discoverers + deterministic matcher; entity-derived app ids
+- `src/sync/` - `SyncBackend` trait and `builtin_backends()` registry (add future storage backends there)
+- `src/hooks/` - hook runner, `BACKMYSTACK_*` env contract, presets
+- `src/engine/` - backup/restore pipelines, manifests, checksum verification
+- `src/actions/` - shared Action Registry/Service (CLI, web API, docs export)
+- `src/scheduler.rs` - in-app cron loop with leader lock and persisted state
+- `src/service.rs` - OS service installers (systemd/launchd/Task Scheduler)
+- `src/web/` + `web/` - axum API/SSE and embedded zero-build SPA
+- `plugins/<id>/plugin.yaml` - built-in embedded recipes
 
 ## Docs
 
