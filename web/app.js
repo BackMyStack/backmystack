@@ -14,6 +14,9 @@ const state = {
   scheduleApp: null,
   editingSchedule: null,
   restoreApp: null,
+  configRestoreTarget: null,
+  configRestoreExisting: false,
+  configRestoreSnapshots: [],
   editingPlugin: null,
   activityRun: null,
   es: null,
@@ -186,6 +189,7 @@ function renderAll() {
   renderDiscover(ov);
   renderPlugins(ov);
   renderRuns(ov);
+  renderConfigBackupStatus();
 }
 
 // ---------- apps ----------
@@ -1427,6 +1431,7 @@ async function loadSettingsPage() {
     renderToolsStatus(targetsRes.tools || {});
     renderTargetsPage();
     renderDefaultRetention();
+    renderConfigBackupStatus();
     renderConfigPage(configRes);
   } catch (e) {
     $("#targets-status").textContent = `load failed: ${e.message}`;
@@ -1756,6 +1761,170 @@ async function saveRetentionDefaults() {
   }
 }
 
+// ---------- config bundle backup/restore ----------
+function renderConfigBackupStatus() {
+  const wrap = $("#config-backup-status");
+  if (!wrap) return;
+  const ov = state.overview;
+  if (!ov) {
+    wrap.textContent = "";
+    return;
+  }
+  wrap.innerHTML = "";
+  const cb = ov.config_backup;
+  const hasTargets = (ov.targets || []).length > 0;
+  if (cb) {
+    const line = el("div", "backup-line");
+    line.appendChild(el("span", "badge ok", `backed up ${relativeTime(cb.timestamp)}`));
+    if (cb.timestamp) line.appendChild(el("span", "meta", new Date(cb.timestamp).toLocaleString()));
+    line.appendChild(
+      el("span", "meta", `· snapshot ${shortId(cb.snapshot_id)} · ${cb.backend}${cb.location ? ` · ${cb.location}` : ""}`)
+    );
+    wrap.appendChild(line);
+    if (!hasTargets) {
+      wrap.appendChild(el("div", "meta", "No target configured right now; set a target to keep backing up."));
+    }
+  } else if (hasTargets) {
+    const line = el("div", "backup-line");
+    line.appendChild(el("span", "badge warn", "never backed up"));
+    line.appendChild(el("span", "meta", "Configuration is bundled into every backup snapshot."));
+    wrap.appendChild(line);
+  } else {
+    const line = el("div", "backup-line");
+    line.appendChild(el("span", "badge warn", "no target configured"));
+    line.appendChild(el("span", "meta", "Set a target above to enable backups and configuration restore."));
+    wrap.appendChild(line);
+  }
+}
+
+function openConfigRestoreModal() {
+  const hasTargets = (state.overview?.targets || []).length > 0;
+  state.configRestoreTarget = null;
+  state.configRestoreExisting = false;
+  state.configRestoreSnapshots = [];
+  $("#cr-status").textContent = "";
+  $("#cr-confirm").checked = false;
+  $("#config-restore-snapshots").classList.add("hidden");
+  $("#config-restore-target-info").textContent = "";
+  $("#cr-snapshot").innerHTML = "";
+  $("#cr-restore-btn").disabled = true;
+
+  if (!hasTargets) {
+    $("#config-restore-target-prompt").classList.remove("hidden");
+    $("#cr-name").value = "restored";
+    $("#cr-path").value = "";
+    $("#cr-pass-env").value = "RESTIC_PASSWORD";
+    $("#cr-pass-file").value = "";
+  } else {
+    $("#config-restore-target-prompt").classList.add("hidden");
+    showModal("modal-config-restore");
+    loadConfigRestoreSnapshots({});
+    return;
+  }
+  showModal("modal-config-restore");
+}
+
+function buildPromptTarget() {
+  const name = $("#cr-name").value.trim();
+  const path = $("#cr-path").value.trim();
+  const passEnv = $("#cr-pass-env").value.trim();
+  const passFile = $("#cr-pass-file").value.trim();
+  if (!name) throw new Error("Target name is required.");
+  if (!path) throw new Error("Repository path / URI is required.");
+  const options = {};
+  if (passEnv) options.password_env = passEnv;
+  if (passFile) options.password_file = passFile;
+  return { name, kind: "restic", path, options, env: {} };
+}
+
+async function loadConfigRestoreSnapshots(payload) {
+  const status = $("#cr-status");
+  status.textContent = "loading snapshots…";
+  try {
+    const res = await postJson("/api/v1/config/snapshots", payload);
+    state.configRestoreExisting = !!res.existing_config;
+    state.configRestoreSnapshots = res.snapshots || [];
+    if (res.prompted_target && payload.target) {
+      state.configRestoreTarget = payload.target;
+    } else if (!res.prompted_target) {
+      state.configRestoreTarget = null;
+    }
+    $("#config-restore-snapshots").classList.remove("hidden");
+    const sel = $("#cr-snapshot");
+    sel.innerHTML = "";
+    if (!state.configRestoreSnapshots.length) {
+      const opt = el("option", null, "No configuration snapshots found on this target");
+      opt.value = "";
+      sel.appendChild(opt);
+      status.textContent = "";
+      $("#config-restore-target-info").textContent = "";
+      updateConfigRestoreButton();
+      return;
+    }
+    for (const snap of state.configRestoreSnapshots) {
+      const opt = el("option");
+      opt.value = snap.id;
+      const when = snap.timestamp ? new Date(snap.timestamp).toLocaleString() : snap.id;
+      opt.textContent = `${when} · ${snap.backend}${snap.host_id ? ` · ${snap.host_id}` : ""}`;
+      sel.appendChild(opt);
+    }
+    const confWrap = $("#cr-confirm-wrap");
+    const existingEl = $("#cr-existing");
+    if (state.configRestoreExisting) {
+      confWrap.classList.remove("hidden");
+      existingEl.textContent =
+        "Existing configuration detected: restoring overwrites config.yaml and ~/.config/backmystack/plugins/. The current configuration is automatically backed up to the target first.";
+      $("#cr-confirm").checked = false;
+    } else {
+      confWrap.classList.add("hidden");
+      existingEl.textContent = "Fresh install detected: no existing configuration will be overwritten.";
+      $("#cr-confirm").checked = true;
+    }
+    if (res.prompted_target) {
+      $("#config-restore-target-info").textContent = `Target (kept as default after restore): ${res.target} (${res.target_kind})`;
+    } else {
+      $("#config-restore-target-info").textContent = `Using default target: ${res.target} (${res.target_kind})`;
+    }
+    status.textContent = "";
+    updateConfigRestoreButton();
+  } catch (e) {
+    status.textContent = `error: ${e.message}`;
+    $("#config-restore-snapshots").classList.add("hidden");
+  }
+}
+
+function updateConfigRestoreButton() {
+  const btn = $("#cr-restore-btn");
+  if (!btn) return;
+  const hasSnap = ($("#cr-snapshot").value || "") !== "";
+  const confirmOk = !state.configRestoreExisting || $("#cr-confirm").checked;
+  btn.disabled = !(hasSnap && confirmOk);
+}
+
+async function runConfigRestore() {
+  const snapshot = $("#cr-snapshot").value;
+  if (!snapshot) return;
+  const payload = { snapshot, yes: true };
+  if (state.configRestoreTarget) payload.target = state.configRestoreTarget;
+  $("#cr-restore-btn").disabled = true;
+  try {
+    const res = await postJson("/api/v1/config/restore", payload);
+    let msg = `Configuration restored from snapshot ${shortId(res.snapshot_id)}`;
+    if (res.prompted_target_kept) msg += `; kept target '${res.prompted_target_kept}' as default`;
+    if (res.pre_restore_config_snapshot) msg += ` (previous config backed up as ${shortId(res.pre_restore_config_snapshot)})`;
+    if (res.plugins_restored && res.plugins_restored.length) {
+      msg += `; restored plugins: ${res.plugins_restored.join(", ")}`;
+    }
+    toast(msg);
+    hideModal("modal-config-restore");
+    await loadOverview();
+    await loadSettingsPage();
+  } catch (e) {
+    toast(`Config restore failed: ${e.message}`, "err");
+    updateConfigRestoreButton();
+  }
+}
+
 async function saveConfigPage() {
   const status = $("#config-status");
   status.textContent = "saving…";
@@ -1775,6 +1944,7 @@ async function saveConfigPage() {
     renderToolsStatus(targetsRes.tools || {});
     renderTargetsPage();
     renderDefaultRetention();
+    renderConfigBackupStatus();
     renderConfigPage(configRes);
     $("#config-status").textContent = "Saved.";
   } catch (e) {
@@ -1825,6 +1995,19 @@ function init() {
   $("#config-save").addEventListener("click", saveConfigPage);
   $("#retention-config-btn").addEventListener("click", openRetentionModal);
   $("#retention-save").addEventListener("click", saveRetentionDefaults);
+  $("#config-restore-btn").addEventListener("click", openConfigRestoreModal);
+  $("#cr-load-btn").addEventListener("click", () => {
+    try {
+      const target = buildPromptTarget();
+      state.configRestoreTarget = target;
+      loadConfigRestoreSnapshots({ target });
+    } catch (e) {
+      $("#cr-status").textContent = e.message;
+    }
+  });
+  $("#cr-snapshot").addEventListener("change", updateConfigRestoreButton);
+  $("#cr-confirm").addEventListener("change", updateConfigRestoreButton);
+  $("#cr-restore-btn").addEventListener("click", runConfigRestore);
   $("#activity-close").addEventListener("click", () => {
     stopActivityStream();
     state.activityRun = null;

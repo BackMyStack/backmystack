@@ -1,6 +1,11 @@
 //! Execution pipelines: backup, restore and dry-run planning.
 
+pub mod config_bundle;
 pub mod verify;
+
+pub use config_bundle::{
+    ConfigRestoreOutcome, ConfigRestoreRequest, ConfigSnapshotsOutcome, PromptTarget,
+};
 
 use crate::config::{Config, TargetConfig};
 use crate::discovery::{
@@ -325,8 +330,17 @@ impl Engine {
         }
         check_cancel(token)?;
 
-        // Manifest + checksums.
-        let manifest = verify::Manifest::new(
+        // Manifest + checksums (configuration bundle is included in every snapshot).
+        let bundle_info = crate::configbundle::write_bundle(&snapshot_dir, &config)?;
+        log.event(
+            "info",
+            "config",
+            format!(
+                "bundled configuration: config.yaml + {} user plugin manifest(s)",
+                bundle_info.plugins.len()
+            ),
+        );
+        let mut manifest = verify::Manifest::new(
             &req.run_id,
             &host_id,
             ts,
@@ -350,6 +364,7 @@ impl Engine {
                 })
                 .collect(),
         );
+        manifest.config = Some(bundle_info);
         manifest.write_to(&snapshot_dir)?;
         let checksum_path = verify::generate_checksums(&snapshot_dir)?;
 
@@ -363,6 +378,7 @@ impl Engine {
             target: effective_target,
             stage_dir: snapshot_dir.clone(),
             apps: apps.clone(),
+            has_config: true,
         };
         let report = backend.push(&sync_req, log).await?;
         log.event(
@@ -989,6 +1005,7 @@ mod tests {
             host_id: None,
             timestamp: None,
             apps: vec!["demo".into()],
+            has_config: false,
             location: format!("/tmp/{id}"),
             backend: "rsync".into(),
         }

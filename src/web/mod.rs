@@ -26,6 +26,8 @@ pub fn router(service: Arc<ActionService>) -> Router {
         .route("/api/v1/apps/pin", post(api::pin_app))
         .route("/api/v1/apps/remove", post(api::remove_app))
         .route("/api/v1/apps/accept-upgrade", post(api::accept_upgrade))
+        .route("/api/v1/config/snapshots", post(api::config_snapshots))
+        .route("/api/v1/config/restore", post(api::config_restore))
         .route("/api/v1/schedules", get(api::list_schedules))
         .route(
             "/api/v1/schedules/{name}",

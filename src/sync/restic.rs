@@ -183,6 +183,10 @@ impl SyncBackend for ResticBackend {
             args.push("--tag".to_string());
             args.push(format!("bms_app={app}"));
         }
+        if req.has_config {
+            args.push("--tag".to_string());
+            args.push("bms_has_config=true".to_string());
+        }
         args.push("--json".to_string());
 
         let (status, stdout, stderr, _) = run_tool("restic", &args, &env, log).await?;
@@ -303,6 +307,7 @@ impl SyncBackend for ResticBackend {
             } else {
                 s.hostname.clone()
             };
+            let has_config = s.tags.iter().any(|t| t == "bms_has_config=true");
             snaps.push(SnapshotRef {
                 id,
                 run_id: tag("bms_run_id="),
@@ -315,6 +320,7 @@ impl SyncBackend for ResticBackend {
                 }),
                 timestamp,
                 apps,
+                has_config,
                 location: target.path.clone(),
                 backend: "restic".into(),
             });

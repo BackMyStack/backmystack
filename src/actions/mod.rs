@@ -213,6 +213,45 @@ impl ActionService {
         self.state.clone()
     }
 
+    /// Restore configuration bundle from a snapshot (records a run).
+    pub async fn restore_config(
+        &self,
+        req: crate::engine::ConfigRestoreRequest,
+    ) -> Result<crate::engine::ConfigRestoreOutcome> {
+        let record = self.state.create_run("config.restore")?;
+        self.state.save_meta(&record)?;
+        let token = CancellationToken::new();
+        self.state.register_token(record.id.clone(), token.clone());
+        let log = self.state.log_sink(&record.id);
+        let outcome = self.engine.restore_config(&req, &log, &token).await;
+
+        let mut result_record = record.clone();
+        result_record.finished_at = Some(Utc::now());
+        match outcome {
+            Ok(value) => {
+                result_record.status = RunStatus::Succeeded;
+                result_record.exit_code = Some(0);
+                result_record.summary = serde_json::to_value(&value).unwrap_or(Value::Null);
+                self.state.save_meta(&result_record)?;
+                self.state.finish_run(&record.id);
+                Ok(value)
+            }
+            Err(e) => {
+                result_record.status = if e.exit_code() == 130 {
+                    RunStatus::Aborted
+                } else {
+                    RunStatus::Failed
+                };
+                result_record.exit_code = Some(e.exit_code());
+                result_record.error = Some(e.to_string());
+                let _ = self.state.save_meta(&result_record);
+                log.event("error", "run", format!("config.restore failed: {e}"));
+                self.state.finish_run(&record.id);
+                Err(e)
+            }
+        }
+    }
+
     /// Cancel an active run.
     pub fn abort(&self, run_id: &str) -> Result<Value> {
         if self.state.cancel(run_id) {

@@ -65,6 +65,9 @@ pub struct SyncRequest {
     /// Directory containing `manifest.json`, `checksums.sha256` and `apps/`.
     pub stage_dir: PathBuf,
     pub apps: Vec<String>,
+    /// Whether the snapshot includes the `bms-config` bundle.
+    #[serde(default)]
+    pub has_config: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +102,9 @@ pub struct SnapshotRef {
     pub timestamp: Option<DateTime<Utc>>,
     #[serde(default)]
     pub apps: Vec<String>,
+    /// True when the snapshot contains the bundled bms configuration.
+    #[serde(default)]
+    pub has_config: bool,
     pub location: String,
     pub backend: String,
 }
@@ -139,6 +145,7 @@ pub fn list_local_snapshots(target: &TargetConfig, backend: &str) -> Result<Vec<
                 host_id: Some(manifest.host_id.clone()),
                 timestamp: Some(manifest.timestamp),
                 apps: manifest.apps.iter().map(|a| a.app_id.clone()).collect(),
+                has_config: manifest.config.is_some(),
                 location: snap_entry.to_string_lossy().to_string(),
                 backend: backend.to_string(),
             });

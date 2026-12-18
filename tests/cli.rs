@@ -382,6 +382,194 @@ fn abort_unknown_run_reports_130() {
     assert_eq!(output.status.code(), Some(130));
 }
 
+struct ServerProc {
+    child: std::process::Child,
+    port: u16,
+}
+
+impl Drop for ServerProc {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn http_json(port: u16, method: &str, path: &str, body: Option<&str>) -> (u16, Value) {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let payload = body.unwrap_or("");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        payload.len(),
+        payload
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).unwrap();
+    let status: u16 = raw
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let body_start = raw.find("\r\n\r\n").map(|i| i + 4).unwrap_or(raw.len());
+    let value: Value = serde_json::from_str(&raw[body_start..]).unwrap_or(Value::Null);
+    (status, value)
+}
+
+fn spawn_serve(env: &Env) -> ServerProc {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let bin = assert_cmd::cargo::cargo_bin("bms");
+    let child = std::process::Command::new(bin)
+        .args(["serve", "--bind", "127.0.0.1", "--port", &port.to_string()])
+        .env("BACKMYSTACK_CONFIG_DIR", env.config_dir())
+        .env("BACKMYSTACK_STATE_DIR", env.state_dir())
+        .env("HOME", env.home_dir())
+        .env("BACKMYSTACK_DOCKER_SOCKET", env.dir.path().join("no-docker.sock"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    for _ in 0..80 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return ServerProc { child, port };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    panic!("bms serve did not start on port {port}");
+}
+
+#[test]
+fn config_bundle_backed_up_and_restored_on_fresh_install() {
+    // Old install: config + app + user plugin, backed up to a local target.
+    let old = Env::new();
+    let target = old.dir.path().join("backups");
+    let src = old.dir.path().join("source");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("file.txt"), b"original").unwrap();
+    old.write_target_config(
+        &target,
+        &format!(
+            "apps:\n  demo:\n    plugin: demo\n    include_paths:\n      - {}\n",
+            src.display()
+        ),
+    );
+
+    let (backup, code) = old.run_json(&["backup"]);
+    assert_eq!(code, 0, "backup failed: {backup}");
+    let snap_id = backup["snapshot"]["snapshot_id"].as_str().unwrap().to_string();
+    let location = PathBuf::from(backup["snapshot"]["location"].as_str().unwrap());
+    assert!(location.join("bms-config/config.yaml").is_file());
+    assert!(location.join("bms-config/plugins/demo/plugin.yaml").is_file());
+    let manifest: Value =
+        serde_json::from_str(&fs::read_to_string(location.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest["config"]["config_yaml"], true);
+    assert_eq!(manifest["config"]["plugins"][0], "demo");
+    let checksums = fs::read_to_string(location.join("checksums.sha256")).unwrap();
+    assert!(checksums.contains("bms-config/config.yaml"));
+    assert!(checksums.contains("bms-config/plugins/demo/plugin.yaml"));
+
+    // Fresh install: no config, no user plugins, no target.
+    let fresh_root = tempfile::tempdir().unwrap();
+    fs::create_dir_all(fresh_root.path().join("config")).unwrap();
+    fs::create_dir_all(fresh_root.path().join("state")).unwrap();
+    fs::create_dir_all(fresh_root.path().join("home")).unwrap();
+    let fresh = Env { dir: fresh_root };
+    let server = spawn_serve(&fresh);
+
+    // Without a target, listing fails and asks for one.
+    let (status, _) = http_json(server.port, "POST", "/api/v1/config/snapshots", Some("{}"));
+    assert_ne!(status, 200);
+
+    let prompt_target = serde_json::json!({
+        "name": "restored",
+        "kind": "rsync",
+        "path": target.to_string_lossy(),
+        "options": {},
+        "env": {}
+    });
+    let body = serde_json::json!({"target": prompt_target}).to_string();
+    let (status, listed) = http_json(
+        server.port,
+        "POST",
+        "/api/v1/config/snapshots",
+        Some(&body),
+    );
+    assert_eq!(status, 200, "list snapshots failed: {listed}");
+    assert_eq!(listed["existing_config"], false);
+    assert_eq!(listed["prompted_target"], true);
+    let snaps = listed["snapshots"].as_array().unwrap();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0]["has_config"], true);
+
+    // Restore on the fresh install with the prompted target.
+    let restore_body = serde_json::json!({
+        "target": prompt_target,
+        "snapshot": snap_id,
+        "yes": true
+    })
+    .to_string();
+    let (status, restored) = http_json(
+        server.port,
+        "POST",
+        "/api/v1/config/restore",
+        Some(&restore_body),
+    );
+    assert_eq!(status, 200, "restore failed: {restored}");
+    assert_eq!(restored["prompted_target_kept"], "restored");
+    assert_eq!(restored["plugins_restored"][0], "demo");
+    assert!(restored["pre_restore_config_snapshot"].is_null());
+
+    // config.yaml restored and prompted target kept as default + plugins restored.
+    let restored_cfg = fs::read_to_string(fresh.config_dir().join("config.yaml")).unwrap();
+    assert!(restored_cfg.contains("demo"));
+    assert!(restored_cfg.contains("default_target: restored"));
+    assert!(fresh.config_dir().join("plugins/demo/plugin.yaml").is_file());
+
+    // Existing-install restore: requires confirmation and auto-backs-up config first.
+    let (status, existing_list) = http_json(
+        server.port,
+        "POST",
+        "/api/v1/config/snapshots",
+        Some("{}"),
+    );
+    assert_eq!(status, 200, "existing list failed: {existing_list}");
+    assert_eq!(existing_list["existing_config"], true);
+
+    let (status, body) = http_json(
+        server.port,
+        "POST",
+        "/api/v1/config/restore",
+        Some(&serde_json::json!({"snapshot": snap_id, "yes": false}).to_string()),
+    );
+    assert_eq!(status, 409, "unconfirmed restore should be rejected: {body}");
+
+    let (status, restored2) = http_json(
+        server.port,
+        "POST",
+        "/api/v1/config/restore",
+        Some(&serde_json::json!({"snapshot": snap_id, "yes": true}).to_string()),
+    );
+    assert_eq!(status, 200, "confirmed restore failed: {restored2}");
+    assert!(
+        restored2["pre_restore_config_snapshot"].is_string(),
+        "expected automatic pre-restore config backup: {restored2}"
+    );
+
+    // Overview (Settings page data) reports the last configuration backup.
+    let (backup2, code) = fresh.run_json(&["backup"]);
+    assert_eq!(code, 0, "backup on restored install failed: {backup2}");
+    let (status, ov) = http_json(server.port, "GET", "/api/v1/overview", None);
+    assert_eq!(status, 200);
+    assert!(
+        ov["config_backup"]["snapshot_id"].is_string(),
+        "missing config_backup in overview: {ov}"
+    );
+    assert_eq!(ov["config_backup"]["backend"], "rsync");
+}
+
 #[test]
 fn help_mentions_bms_shorthand() {
     let env = Env::new();

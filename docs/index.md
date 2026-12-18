@@ -84,6 +84,13 @@ Target layout (plain, browsable, restorable without backmystack):
     dumps/     # pre_backup hook outputs (pg_dump, mysqldump, vzdump)
 ```
 
+## Configuration backup
+
+Every backup snapshot includes `bms-config/config.yaml` plus your user plugin
+manifests (`~/.config/backmystack/plugins/`). Settings shows when the
+configuration was last backed up and can restore it; on a brand-new install the
+restore flow prompts for a target repository first and keeps it as default.
+
 ## Plugins
 
 Built-in manifests live under `plugins/<app-id>/plugin.yaml` and are embedded in the

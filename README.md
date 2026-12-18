@@ -271,6 +271,31 @@ bms service uninstall
 - **Windows**: Scheduled Task `BackMyStack` at logon (`schtasks /Query /TN BackMyStack /V`).
 - Options: `--bind 127.0.0.1 --port 8787`.
 
+## Configuration backup and restore
+
+Every backup snapshot automatically bundles the user's configuration under
+`bms-config/` inside the snapshot:
+
+- `bms-config/config.yaml` (targets, app overrides, schedules, env, retention defaults)
+- `bms-config/plugins/<id>/plugin.yaml` from `~/.config/backmystack/plugins/`
+  (custom/new plugins and user overrides)
+
+The snapshot manifest records the bundle (`config` field) and checksums include
+the `bms-config/` files. Runtime state (`runs/`, scheduler state, plugin version
+state) and external secret files (`password_file`, `rclone.conf`) are not bundled.
+
+Settings shows the last configuration backup and a **Restore config…** option:
+
+- Fresh install (no target configured): the modal prompts for a restic/other
+  target (name, repo path/URI, password env or password file), lists snapshots
+  carrying a config bundle, restores `config.yaml` + user plugins, keeps the
+  prompted target and sets it as the default target.
+- Existing install: requires explicit confirmation, and automatically backs up
+  the current configuration to the target as a config-only snapshot first.
+
+API: `POST /api/v1/config/snapshots` (optional prompted target) and
+`POST /api/v1/config/restore` (`{snapshot, yes, target?}`).
+
 ## Scheduling (in-app, `bms serve`)
 
 `bms serve` runs a tokio scheduler loop (cron expressions via `croner`, local

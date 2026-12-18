@@ -129,6 +129,19 @@
         </div>
       </section>
 
+      <section id="config-backup-section" class="panel">
+        <div class="section-head">
+          <h2>Configuration backup</h2>
+          <button id="config-restore-btn">Restore config…</button>
+        </div>
+        <p class="hint">
+          <code>config.yaml</code> and your user plugin manifests (<code>~/.config/backmystack/plugins/</code>)
+          are bundled into every backup snapshot under <code>bms-config/</code>. Restore can bootstrap a brand
+          new install by prompting for a target repository first.
+        </p>
+        <div id="config-backup-status" class="backup-status"></div>
+      </section>
+
       <section id="config-section" class="panel">
         <div class="section-head">
           <h2>Advanced config <span id="config-path" class="meta"></span></h2>
@@ -214,6 +227,53 @@
             <button id="add-plugin-create" class="primary">Save plugin &amp; continue</button>
             <button id="add-back-to-picker2">← Back</button>
             <span id="add-plugin-status" class="meta"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Config restore modal -->
+  <div id="modal-config-restore" class="modal hidden">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3>Restore configuration</h3>
+        <button class="modal-close" data-close="modal-config-restore">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="hint">
+          Restores <code>config.yaml</code> and user plugin manifests from a snapshot. On an existing install the
+          current configuration is backed up to the target first; restoring requires confirmation.
+        </p>
+        <div id="config-restore-target-prompt" class="hidden">
+          <p class="hint">
+            <strong>No target configured yet:</strong> enter the restic repository to restore from. It is kept
+            after restore and set as the default target. The password env var must be available to the bms
+            service, or provide a password file path.
+          </p>
+          <div class="form-grid">
+            <div><label for="cr-name">Target name</label><input id="cr-name" value="restored" spellcheck="false" /></div>
+            <div><label for="cr-path">Repository path / URI</label><input id="cr-path" spellcheck="false" placeholder="/srv/backups/bms or s3:..." /></div>
+            <div><label for="cr-pass-env">Password env var</label><input id="cr-pass-env" value="RESTIC_PASSWORD" spellcheck="false" /></div>
+            <div><label for="cr-pass-file">Password file (optional)</label><input id="cr-pass-file" spellcheck="false" /></div>
+          </div>
+          <div class="actions-inline">
+            <button id="cr-load-btn" class="primary">Load snapshots</button>
+            <span id="cr-status" class="meta"></span>
+          </div>
+        </div>
+        <div id="config-restore-target-info" class="meta"></div>
+        <div id="config-restore-snapshots" class="hidden">
+          <label for="cr-snapshot">Configuration snapshot</label>
+          <select id="cr-snapshot"></select>
+          <div id="cr-existing" class="meta"></div>
+          <label class="check" id="cr-confirm-wrap">
+            <input type="checkbox" id="cr-confirm" />
+            I understand this overwrites the existing configuration (current config is backed up first)
+          </label>
+          <div class="actions-inline">
+            <button id="cr-restore-btn" class="primary" disabled>Restore configuration</button>
+            <button class="modal-close" data-close="modal-config-restore">Cancel</button>
           </div>
         </div>
       </div>

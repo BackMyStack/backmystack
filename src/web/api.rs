@@ -123,6 +123,21 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
         Err(e) => (Vec::new(), Some(e.to_string())),
     };
 
+    let config_backup = snapshots
+        .iter()
+        .filter(|s| s.has_config)
+        .max_by(|a, b| a.timestamp.cmp(&b.timestamp))
+        .map(|s| {
+            json!({
+                "snapshot_id": s.id,
+                "run_id": s.run_id,
+                "timestamp": s.timestamp,
+                "host_id": s.host_id,
+                "location": s.location,
+                "backend": s.backend,
+            })
+        });
+
     let apps: Vec<Value> = discovery
         .apps
         .iter()
@@ -201,6 +216,7 @@ pub async fn overview(State(service): State<Arc<ActionService>>) -> ApiResult<Js
         "plugins": plugin_list,
         "snapshots_count": snapshots.len(),
         "snapshots_error": snapshots_error,
+        "config_backup": config_backup,
         "runs": runs,
         "default_config_path": Config::path().to_string_lossy().to_string(),
         "repo_plugins_dir": crate::plugin::repo_plugins_dir().to_string_lossy().to_string(),
@@ -630,6 +646,48 @@ fn targets_value(service: &ActionService) -> Value {
         "default_retention": cfg.default_retention,
         "tools": crate::tools::detect_tools(),
     })
+}
+
+pub async fn config_snapshots(
+    State(service): State<Arc<ActionService>>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    #[derive(Deserialize)]
+    struct Req {
+        #[serde(default)]
+        target: Option<crate::engine::PromptTarget>,
+    }
+    let req: Req = if body.is_empty() {
+        Req { target: None }
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| ApiError(BmsError::Config(format!("invalid JSON body: {e}"))))?
+    };
+    let out = service
+        .engine
+        .list_config_snapshots(req.target.as_ref())
+        .await?;
+    serde_json::to_value(out)
+        .map(Json)
+        .map_err(|e| ApiError(BmsError::Config(format!("serialize snapshots: {e}"))))
+}
+
+pub async fn config_restore(
+    State(service): State<Arc<ActionService>>,
+    body: Bytes,
+) -> ApiResult<Json<Value>> {
+    let params = parse_body(&body)?;
+    let req: crate::engine::ConfigRestoreRequest = serde_json::from_value(params)
+        .map_err(|e| ApiError(BmsError::Config(format!("restore config params: {e}"))))?;
+    if req.snapshot.trim().is_empty() {
+        return Err(ApiError(BmsError::Config(
+            "config restore requires a snapshot id".into(),
+        )));
+    }
+    let out = service.restore_config(req).await?;
+    serde_json::to_value(out)
+        .map(Json)
+        .map_err(|e| ApiError(BmsError::Config(format!("serialize restore result: {e}"))))
 }
 
 pub async fn get_targets(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {

@@ -1,6 +1,7 @@
 //! Checksum manifest generation & verification, plus snapshot manifest.json.
 
 use crate::error::{BmsError, Result};
+use crate::configbundle::ConfigBundleInfo;
 use crate::plugin::{HookSet, RestoreSpec};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,9 @@ pub struct Manifest {
     pub timestamp: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub apps: Vec<ManifestApp>,
+    /// Bundled user configuration (`config.yaml` + user plugins), if included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigBundleInfo>,
 }
 
 impl Manifest {
@@ -53,6 +57,7 @@ impl Manifest {
             timestamp,
             created_at: Utc::now(),
             apps,
+            config: None,
         }
     }
 
@@ -84,19 +89,26 @@ pub fn sha256_file(path: &Path) -> std::io::Result<String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-/// Generate `checksums.sha256` covering every file under `<root>/apps/`.
+/// Generate `checksums.sha256` covering every file under `<root>/apps/` and
+/// `<root>/bms-config/`.
 pub fn generate_checksums(root: &Path) -> Result<PathBuf> {
     let apps = root.join("apps");
     std::fs::create_dir_all(&apps)?;
     let mut rel_files: Vec<PathBuf> = Vec::new();
-    for entry in walkdir::WalkDir::new(&apps).into_iter().filter_map(|e| e.ok()) {
-        if entry.file_type().is_file() {
-            let rel = entry
-                .path()
-                .strip_prefix(root)
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|_| entry.path().to_path_buf());
-            rel_files.push(rel);
+    for base in ["apps", crate::configbundle::BUNDLE_DIR] {
+        let dir = root.join(base);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
+            if entry.file_type().is_file() {
+                let rel = entry
+                    .path()
+                    .strip_prefix(root)
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|_| entry.path().to_path_buf());
+                rel_files.push(rel);
+            }
         }
     }
     rel_files.sort();
