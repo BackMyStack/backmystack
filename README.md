@@ -6,6 +6,11 @@ Plugin-driven backups and restores for self hosted apps like Jellyfin, Immich, V
 
 BackMyStack is a single-binary backup tool targeted towards self-hosters. It makes it convenient and simple to do backups with plugins and discovery. The core is powered by proven tools like restic and rclone.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/public/screenshots/webui-dark.png">
+  <img src="docs/public/screenshots/webui-light.png" alt="BackMyStack web UI showing the Applications table" width="900">
+</picture>
+
 ## Install
 
 ```sh
@@ -20,13 +25,6 @@ bms service install              # prompts to install missing restic/rclone, add
 ```
 
 Linux (x86_64/aarch64), macOS (Intel/Apple Silicon) and Windows (x64) binaries are attached to every GitHub Release. The installer verifies SHA-256 checksums and puts `bms` and `backmystack` in `~/.local/bin` (Linux/macOS; `BMS_VERSION` and `BMS_INSTALL_DIR` supported). Alternatively build from source with `cargo install --path .` (or `cargo build --release`). `bms serve` hosts the web UI, in-app scheduler and live reload at http://127.0.0.1:8787 by default.
-
-## Screenshots
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/public/screenshots/webui-dark.png">
-  <img src="docs/public/screenshots/webui-light.png" alt="BackMyStack web UI showing the Applications table" width="900">
-</picture>
 
 ## Docs
 
