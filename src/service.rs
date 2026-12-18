@@ -127,24 +127,20 @@ pub fn print(bin: &Path, bind: &str, port: u16) -> Result<()> {
     }
 }
 
-pub fn install(bin: &Path, bind: &str, port: u16, no_start: bool) -> Result<()> {
+pub fn install(bin: &Path, bind: &str, port: u16, no_start: bool, install_deps: bool) -> Result<()> {
+    crate::tools::ensure_prerequisites(install_deps)?;
     #[cfg(target_os = "linux")]
-    {
-        linux_install(bin, bind, port, no_start)
-    }
+    let result = linux_install(bin, bind, port, no_start);
     #[cfg(target_os = "macos")]
-    {
-        macos_install(bin, bind, port, no_start)
-    }
+    let result = macos_install(bin, bind, port, no_start);
     #[cfg(target_os = "windows")]
-    {
-        windows_install(bin, bind, port, no_start)
-    }
+    let result = windows_install(bin, bind, port, no_start);
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    {
+    let result: Result<()> = {
         let _ = (bin, bind, port, no_start);
         Err(BmsError::Config("service install is not supported on this OS".into()))
-    }
+    };
+    result
 }
 
 pub fn uninstall() -> Result<()> {

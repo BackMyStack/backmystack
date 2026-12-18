@@ -1368,6 +1368,26 @@ function parseRetentionText(ret) {
   return bits.join(", ");
 }
 
+function renderToolsStatus(tools) {
+  const wrap = $("#tools-status");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  const add = (label, info, required) => {
+    const found = info && info.found;
+    const cls = found ? "ok" : required ? "missing" : "optional-missing";
+    const text = found
+      ? `${label} ${info.version || "found"}`
+      : `${label} missing${required ? " (required)" : " (optional)"}`;
+    const badge = el("span", `badge tool-badge ${cls}`, text);
+    if (info && info.path) badge.title = info.path;
+    wrap.appendChild(badge);
+  };
+  add("restic", tools.restic, true);
+  add("rclone", tools.rclone, false);
+  add("rsync", tools.rsync, false);
+  add("docker", tools.docker, false);
+}
+
 function renderDefaultRetention() {
   const text = parseRetentionText(settingsDefaultRetention);
   $("#default-retention-summary").textContent = text || "not configured";
@@ -1404,6 +1424,7 @@ async function loadSettingsPage() {
       api("/api/v1/config"),
     ]);
     applyTargetsResponse(targetsRes);
+    renderToolsStatus(targetsRes.tools || {});
     renderTargetsPage();
     renderDefaultRetention();
     renderConfigPage(configRes);
@@ -1751,6 +1772,7 @@ async function saveConfigPage() {
       api("/api/v1/config"),
     ]);
     applyTargetsResponse(targetsRes);
+    renderToolsStatus(targetsRes.tools || {});
     renderTargetsPage();
     renderDefaultRetention();
     renderConfigPage(configRes);

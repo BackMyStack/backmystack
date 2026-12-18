@@ -90,6 +90,10 @@ pub struct ServiceArgs {
     /// Write the definition but do not enable/start it.
     #[arg(long)]
     pub no_start: bool,
+    /// Install missing prerequisites (restic/rclone) via the OS package manager
+    /// without prompting.
+    #[arg(long)]
+    pub install_deps: bool,
 }
 
 #[derive(Args, Debug)]
@@ -189,8 +193,9 @@ pub async fn run() -> ExitCode {
 
     if let Commands::Service { cmd } = &cli.command {
         let result = match cmd {
-            ServiceCmd::Install(args) => crate::service::resolved_binary()
-                .and_then(|bin| crate::service::install(&bin, &args.bind, args.port, args.no_start)),
+            ServiceCmd::Install(args) => crate::service::resolved_binary().and_then(|bin| {
+                crate::service::install(&bin, &args.bind, args.port, args.no_start, args.install_deps)
+            }),
             ServiceCmd::Print(args) => crate::service::resolved_binary()
                 .and_then(|bin| crate::service::print(&bin, &args.bind, args.port)),
             ServiceCmd::Status => crate::service::status(),

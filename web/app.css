@@ -507,3 +507,8 @@ main {
 @media (max-width: 640px) { .form-grid { grid-template-columns: 1fr; } }
 
 .expand-inner > .row { gap: 6px; }
+
+.tools-status { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.tool-badge.ok { color: var(--ok); border-color: var(--ok); }
+.tool-badge.missing { color: var(--err); border-color: var(--err); }
+.tool-badge.optional-missing { color: var(--muted); border-style: dashed; }

@@ -628,6 +628,7 @@ fn targets_value(service: &ActionService) -> Value {
         "default_target": cfg.default_target,
         "targets": targets,
         "default_retention": cfg.default_retention,
+        "tools": crate::tools::detect_tools(),
     })
 }
 

@@ -12,4 +12,5 @@ pub mod scheduler;
 pub mod service;
 pub mod state;
 pub mod sync;
+pub mod tools;
 pub mod web;

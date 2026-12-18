@@ -11,6 +11,14 @@ hero:
 
 `backmystack` is a single-binary backup tool. The CLI shorthand is **`bms`**.
 
+## Prerequisites
+
+Install `restic` (required for backups/restores): `sudo pacman -S restic` /
+`sudo apt install restic` / `brew install restic`. `rclone` is optional and only
+needed for `rclone:` targets (WebDAV/Drive/etc.); `rsync` only for legacy
+targets. `bms service install` offers to install missing prerequisites with your
+OS package manager. The web UI Settings page shows tool status badges.
+
 ## Install / build
 
 ```sh

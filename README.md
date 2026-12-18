@@ -7,6 +7,24 @@ Single Rust binary exposing `backmystack` and the CLI shorthand **`bms`** (same
 entrypoint). Zero runtime dependencies beyond the host tools it orchestrates
 (`rsync`, `rclone`, `restic`, Docker/Podman socket, `pct`/`qm`, `vzdump`).
 
+## Prerequisites (new installs)
+
+bms is a single binary but orchestrates host tools:
+
+- **`restic`** - required for backups/restores (restic-only targets). Install e.g.
+  `sudo pacman -S restic`, `sudo apt install restic`, `brew install restic`,
+  `winget install restic.restic`.
+- **`rclone`** - optional; needed only for `rclone:` repository targets (WebDAV, Drive, etc.).
+- **`rsync`** - optional; legacy `kind: rsync` targets only.
+- **Docker/Podman socket** - optional; container discovery.
+- Proxmox CLI (`pct`/`qm`/`vzdump`) - optional; Proxmox plugin only.
+
+`bms service install` checks for `restic` and offers to install missing
+prerequisites (`restic` + `rclone`) with your OS package manager (pacman, apt,
+dnf, zypper, apk, brew, winget); pass `--install-deps` for non-interactive
+installs. The web UI Settings page shows tool status badges (restic required,
+rclone optional).
+
 ## Build & test
 
 ```sh
