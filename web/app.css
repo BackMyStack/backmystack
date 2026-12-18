@@ -188,9 +188,10 @@ label.check input { width: auto; }
 
 /* ---------- Layout ---------- */
 main {
-  max-width: 1240px;
+  width: 100%;
+  max-width: 1760px;
   margin: 0 auto;
-  padding: 20px 22px 110px;
+  padding: 20px 28px 110px;
 }
 .panel {
   background: var(--bg-elev);
@@ -246,7 +247,7 @@ main {
 .apps-table tbody tr:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
 .apps-table .col-app { min-width: 150px; }
 .apps-table .col-plugin { min-width: 170px; }
-.apps-table .col-paths { min-width: 220px; max-width: 380px; }
+.apps-table .col-paths { min-width: 260px; max-width: 520px; }
 .apps-table .col-last { min-width: 160px; }
 .apps-table .col-action { white-space: nowrap; }
 .app-name-cell { font-weight: 700; font-size: 14px; word-break: break-word; }
@@ -368,7 +369,7 @@ main {
   display: flex;
   flex-direction: column;
 }
-.modal-card.wide { width: min(820px, 100%); }
+.modal-card.wide { width: min(900px, 100%); }
 .modal-head {
   display: flex;
   align-items: center;
