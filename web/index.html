@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <title>backmystack — bms</title>
+  <title>BackMyStack</title>
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="brand">
       <div class="logo">bms</div>
       <div>
-        <div class="brand-name">backmystack</div>
+        <div class="brand-name">BackMyStack</div>
         <div class="brand-sub" id="host-line">loading…</div>
       </div>
     </div>
@@ -110,10 +110,12 @@
           </div>
         </div>
         <p class="hint">
-          The <strong>default target</strong> (★) is used by "Back up now" and schedules without an explicit target.
-          Kinds: <code>rsync</code> (local path or <code>user@host:/path</code>), <code>rclone</code>
-          (<code>remote:bucket/prefix</code> or local path), <code>restic</code> (repo path or
-          <code>rclone:remote:path</code>).
+          Targets are <strong>restic</strong> repositories: a local repo path (e.g. <code>/srv/backups/bms</code>)
+          or an rclone-backed remote (<code>rclone:remote:bms</code>). The repo is initialized automatically on
+          first backup. The <strong>default target</strong> (★) is used by "Back up now" and schedules without an
+          explicit target. Set the password env variable for the bms service (or add
+          <code>password_file</code> in advanced config); retention runs <code>restic forget --prune</code>
+          after each successful backup (e.g. <code>daily=7, weekly=4, monthly=6</code>).
         </p>
         <div id="targets-list"></div>
         <div class="actions-inline">

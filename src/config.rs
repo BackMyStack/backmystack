@@ -77,15 +77,81 @@ impl Default for Config {
 }
 
 /// A backup destination.
+///
+/// `kind` selects the `SyncBackend` implementation (modular extension point for
+/// future backends). It defaults to `restic`, which is the only kind exposed in
+/// the web UI; `rclone`/`rsync` remain accepted for legacy targets and plain-file
+/// backends.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TargetConfig {
-    /// Backend kind: `restic`, `rclone` or `rsync`.
+    #[serde(default = "default_target_kind")]
     pub kind: String,
-    /// Local path, `user@host:/path`, `remote:bucket/prefix` or restic repo.
+    /// Local repo path or restic repo URI (`rclone:remote:path`).
     pub path: String,
-    /// Backend specific options (e.g. `password_env` for restic).
+    /// Backend specific options: `password_env` (default `RESTIC_PASSWORD`),
+    /// `password_file`, `password` (discouraged), `cache_dir`.
     #[serde(default)]
     pub options: BTreeMap<String, String>,
+    /// Optional retention policy applied after a successful restic push.
+    #[serde(default)]
+    pub retention: RetentionConfig,
+}
+
+fn default_target_kind() -> String {
+    "restic".to_string()
+}
+
+impl Default for TargetConfig {
+    fn default() -> Self {
+        Self {
+            kind: default_target_kind(),
+            path: String::new(),
+            options: BTreeMap::new(),
+            retention: RetentionConfig::default(),
+        }
+    }
+}
+
+/// restic `forget` retention policy (per host), executed after a successful push.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RetentionConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_last: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_daily: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_weekly: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_monthly: Option<u32>,
+    /// Pass `--prune` to `restic forget`.
+    #[serde(default = "default_true")]
+    pub prune: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            keep_last: None,
+            keep_daily: None,
+            keep_weekly: None,
+            keep_monthly: None,
+            prune: true,
+        }
+    }
+}
+
+impl RetentionConfig {
+    pub fn is_configured(&self) -> bool {
+        self.keep_last.is_some()
+            || self.keep_daily.is_some()
+            || self.keep_weekly.is_some()
+            || self.keep_monthly.is_some()
+    }
 }
 
 /// Manual per-app override; overrides plugin/discovery values.
@@ -139,7 +205,7 @@ impl Config {
         for (name, target) in &self.targets {
             if !matches!(target.kind.as_str(), "restic" | "rclone" | "rsync") {
                 return Err(BmsError::Config(format!(
-                    "target '{name}' has unknown backend kind '{}' (expected restic, rclone or rsync)",
+                    "target '{name}' has unknown backend kind '{}' (expected restic; legacy rclone/rsync also accepted)",
                     target.kind
                 )));
             }
@@ -256,11 +322,27 @@ mod tests {
         let mut cfg = Config::default();
         cfg.targets.insert(
             "nas".into(),
-            TargetConfig { kind: "rsync".into(), path: "/tmp/x".into(), options: Default::default() },
+            TargetConfig {
+                kind: "restic".into(),
+                path: "/tmp/x".into(),
+                options: Default::default(),
+                retention: Default::default(),
+            },
         );
         cfg.default_target = Some("nas".into());
         let (name, _) = cfg.resolve_target(None).unwrap();
         assert_eq!(name, "nas");
+    }
+
+    #[test]
+    fn target_kind_defaults_to_restic_and_retention_parses() {
+        let yaml = "targets:\n  nas:\n    path: /srv/backups\n    retention:\n      keep_daily: 7\n      keep_weekly: 4\n";
+        let cfg = Config::from_yaml(yaml).unwrap();
+        let t = &cfg.targets["nas"];
+        assert_eq!(t.kind, "restic");
+        assert_eq!(t.retention.keep_daily, Some(7));
+        assert_eq!(t.retention.keep_monthly, None);
+        assert!(t.retention.prune);
     }
 
     #[test]

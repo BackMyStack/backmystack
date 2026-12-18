@@ -242,7 +242,7 @@ mod tests {
         let t = |p: &str| TargetConfig {
             kind: "rsync".into(),
             path: p.into(),
-            options: Default::default(),
+            ..Default::default()
         };
         assert!(local_path(&t("/srv/backups")).is_some());
         assert!(local_path(&t("~/backups")).is_some());

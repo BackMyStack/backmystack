@@ -566,6 +566,7 @@ fn targets_value(service: &ActionService) -> Value {
                 "kind": t.kind,
                 "path": t.path,
                 "options": t.options,
+                "retention": t.retention,
             })
         })
         .collect();

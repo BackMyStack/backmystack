@@ -209,7 +209,7 @@ fn match_segments(pat: &str, text: &str) -> bool {
             return t.is_empty();
         }
         if p[0] == '.' && p.len() > 1 && p[1] == '*' {
-            // ".*" — try all splits.
+            // ".*": try all splits.
             for i in 0..=t.len() {
                 if rec(&p[2..], &t[i..]) {
                     return true;

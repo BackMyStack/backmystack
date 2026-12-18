@@ -1,7 +1,12 @@
-//! restic backend: encrypted, deduplicated snapshots (pairs with rclone: repos).
+//! restic backend: encrypted, deduplicated snapshots.
+//!
+//! Remote targets use restic's built-in rclone transport
+//! (`restic -r rclone:remote:path`), so rclone is not a separate target kind.
+//! The repository is initialized automatically when it does not exist yet, and
+//! an optional retention policy runs `restic forget --prune` after each push.
 
 use super::{run_tool, tree_stats, PullRequest, SnapshotRef, SyncBackend, SyncReport, SyncRequest};
-use crate::config::TargetConfig;
+use crate::config::{RetentionConfig, TargetConfig};
 use crate::error::{BmsError, Result};
 use crate::state::LogSink;
 use async_trait::async_trait;
@@ -12,28 +17,115 @@ use std::time::Instant;
 
 pub struct ResticBackend;
 
-fn restic_env(target: &TargetConfig) -> Vec<(String, String)> {
+/// Resolve restic environment, failing early with a helpful message when no
+/// password source is configured.
+pub fn restic_env(target: &TargetConfig) -> Result<Vec<(String, String)>> {
     let password_env = target
         .options
         .get("password_env")
         .cloned()
         .unwrap_or_else(|| "RESTIC_PASSWORD".to_string());
     let mut env: Vec<(String, String)> = Vec::new();
-    if std::env::var(&password_env).is_err() {
+
+    let env_set = std::env::var(&password_env)
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let opts_password = target
+        .options
+        .get("password")
+        .map(|p| !p.is_empty())
+        .unwrap_or(false);
+    let opts_file = target
+        .options
+        .get("password_file")
+        .map(|f| !f.is_empty())
+        .unwrap_or(false);
+
+    if !env_set && !opts_password && !opts_file {
+        return Err(BmsError::SyncFailed(format!(
+            "restic password not configured: set the {password_env} environment variable for the bms service, \
+             or add options.password_file (recommended) / options.password to the target"
+        )));
+    }
+    if !env_set {
         if let Some(pw) = target.options.get("password") {
-            env.push((password_env, pw.clone()));
+            env.push((password_env.clone(), pw.clone()));
+        } else if let Some(file) = target.options.get("password_file") {
+            let raw = std::fs::read_to_string(file).map_err(|e| {
+                BmsError::SyncFailed(format!("cannot read restic password_file '{file}': {e}"))
+            })?;
+            env.push((password_env.clone(), raw.trim().to_string()));
         }
     }
     if let Some(cache) = target.options.get("cache_dir") {
         env.push(("RESTIC_CACHE_DIR".to_string(), cache.clone()));
     }
-    env
+    Ok(env)
+}
+
+/// Create the repository when it does not exist yet (`restic init`).
+async fn ensure_repo(
+    target: &TargetConfig,
+    env: &[(String, String)],
+    log: &LogSink,
+) -> Result<()> {
+    let probe = vec![
+        "-r".to_string(),
+        target.path.clone(),
+        "cat".to_string(),
+        "config".to_string(),
+    ];
+    let (status, _stdout, _stderr, _) = run_tool("restic", &probe, env, log).await?;
+    if status.success() {
+        return Ok(());
+    }
+    log.event(
+        "info",
+        "sync",
+        format!("restic repository not found at {}; initializing", target.path),
+    );
+    let init = vec!["-r".to_string(), target.path.clone(), "init".to_string()];
+    let (status, _stdout, stderr, _) = run_tool("restic", &init, env, log).await?;
+    if !status.success() {
+        return Err(BmsError::SyncFailed(format!(
+            "restic init failed for {}: {stderr}",
+            target.path
+        )));
+    }
+    Ok(())
+}
+
+/// Build `restic forget` arguments for a retention policy (pure, unit-tested).
+pub fn retention_args(repo: &str, host_id: &str, r: &RetentionConfig) -> Vec<String> {
+    let mut args = vec![
+        "-r".to_string(),
+        repo.to_string(),
+        "forget".to_string(),
+        "--host".to_string(),
+        host_id.to_string(),
+    ];
+    let mut push = |flag: &str, value: Option<u32>| {
+        if let Some(n) = value {
+            args.push(flag.to_string());
+            args.push(n.to_string());
+        }
+    };
+    push("--keep-last", r.keep_last);
+    push("--keep-daily", r.keep_daily);
+    push("--keep-weekly", r.keep_weekly);
+    push("--keep-monthly", r.keep_monthly);
+    if r.prune {
+        args.push("--prune".to_string());
+    }
+    args
 }
 
 #[derive(Debug, Deserialize)]
 struct ResticSnapshot {
     #[serde(default)]
     id: String,
+    #[serde(default)]
+    short_id: String,
     #[serde(default)]
     time: String,
     #[serde(default)]
@@ -50,8 +142,10 @@ impl SyncBackend for ResticBackend {
 
     async fn push(&self, req: &SyncRequest, log: &LogSink) -> Result<SyncReport> {
         let started = Instant::now();
-        let env = restic_env(&req.target);
-        let args = vec![
+        let env = restic_env(&req.target)?;
+        ensure_repo(&req.target, &env, log).await?;
+
+        let mut args = vec![
             "-r".to_string(),
             req.target.path.clone(),
             "backup".to_string(),
@@ -64,8 +158,13 @@ impl SyncBackend for ResticBackend {
             format!("bms_host_id={}", req.host_id),
             "--tag".to_string(),
             format!("bms_snapshot_id={}", req.snapshot_id),
-            "--json".to_string(),
         ];
+        for app in &req.apps {
+            args.push("--tag".to_string());
+            args.push(format!("bms_app={app}"));
+        }
+        args.push("--json".to_string());
+
         let (status, stdout, stderr, _) = run_tool("restic", &args, &env, log).await?;
         if !status.success() {
             return Err(BmsError::SyncFailed(format!("restic backup failed: {stderr}")));
@@ -73,9 +172,6 @@ impl SyncBackend for ResticBackend {
         let mut snapshot_id = req.snapshot_id.clone();
         for line in stdout.lines().rev() {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                if v.get("message_type").and_then(|m| m.as_str()) == Some("summary") {
-                    // fall through to snapshot lookup below
-                }
                 if let Some(id) = v.get("snapshot_id").and_then(|s| s.as_str()) {
                     snapshot_id = id.to_string();
                     break;
@@ -83,6 +179,27 @@ impl SyncBackend for ResticBackend {
             }
         }
         let (files, bytes) = tree_stats(&req.stage_dir);
+
+        // Optional retention (`restic forget --prune`), never fails the backup.
+        if req.target.retention.is_configured() {
+            let args = retention_args(&req.target.path, &req.host_id, &req.target.retention);
+            match run_tool("restic", &args, &env, log).await {
+                Ok((status, _out, _stderr, _)) if status.success() => {
+                    log.event("info", "sync", "restic retention applied (forget --prune)");
+                }
+                Ok((_status, _out, stderr, _)) => {
+                    log.warn(format!(
+                        "restic retention failed (snapshot preserved): {stderr}"
+                    ));
+                }
+                Err(e) => {
+                    log.warn(format!(
+                        "restic retention could not run (snapshot preserved): {e}"
+                    ));
+                }
+            }
+        }
+
         Ok(SyncReport {
             backend: self.kind().into(),
             snapshot_id,
@@ -97,7 +214,7 @@ impl SyncBackend for ResticBackend {
     async fn pull(&self, req: &PullRequest, log: &LogSink) -> Result<SyncReport> {
         let started = Instant::now();
         std::fs::create_dir_all(&req.dest_dir)?;
-        let env = restic_env(&req.target);
+        let env = restic_env(&req.target)?;
         let args = vec![
             "-r".to_string(),
             req.target.path.clone(),
@@ -129,7 +246,7 @@ impl SyncBackend for ResticBackend {
     }
 
     async fn list_snapshots(&self, target: &TargetConfig) -> Result<Vec<SnapshotRef>> {
-        let env = restic_env(target);
+        let env = restic_env(target)?;
         let dummy_store = crate::state::StateStore::new(crate::state::state_dir());
         let log = dummy_store.log_sink("restic-list");
         let args = vec![
@@ -151,15 +268,33 @@ impl SyncBackend for ResticBackend {
                     .iter()
                     .find_map(|t| t.strip_prefix(prefix).map(|v| v.to_string()))
             };
+            let apps: Vec<String> = s
+                .tags
+                .iter()
+                .filter_map(|t| t.strip_prefix("bms_app=").map(|v| v.to_string()))
+                .collect();
             let timestamp: Option<DateTime<Utc>> = DateTime::parse_from_rfc3339(&s.time)
                 .ok()
                 .map(|d| d.with_timezone(&Utc));
+            let id = if !s.id.is_empty() {
+                s.id
+            } else if !s.short_id.is_empty() {
+                s.short_id
+            } else {
+                s.hostname.clone()
+            };
             snaps.push(SnapshotRef {
-                id: if s.id.is_empty() { s.hostname.clone() } else { s.id },
+                id,
                 run_id: tag("bms_run_id="),
-                host_id: tag("bms_host_id="),
+                host_id: tag("bms_host_id=").or_else(|| {
+                    if s.hostname.is_empty() {
+                        None
+                    } else {
+                        Some(s.hostname.clone())
+                    }
+                }),
                 timestamp,
-                apps: Vec::new(),
+                apps,
                 location: target.path.clone(),
                 backend: "restic".into(),
             });
@@ -180,4 +315,56 @@ pub fn find_snapshot_root(dest: &std::path::Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn retention_args_include_policy_and_prune() {
+        let r = RetentionConfig {
+            keep_last: Some(3),
+            keep_daily: Some(7),
+            keep_weekly: Some(4),
+            keep_monthly: None,
+            prune: true,
+        };
+        let args = retention_args("rclone:remote:bms", "nas", &r);
+        assert_eq!(args[0..4], ["-r", "rclone:remote:bms", "forget", "--host"]);
+        assert!(args.contains(&"--keep-last".to_string()));
+        assert!(args.contains(&"7".to_string()));
+        assert!(args.contains(&"--prune".to_string()));
+        assert!(!args.contains(&"--keep-monthly".to_string()));
+    }
+
+    #[test]
+    fn missing_password_is_reported_clearly() {
+        let target = TargetConfig {
+            path: "/tmp/repo".into(),
+            options: BTreeMap::from([("password_env".to_string(), "BMS_TEST_NO_SUCH_ENV".to_string())]),
+            ..Default::default()
+        };
+        let err = restic_env(&target).unwrap_err();
+        assert!(err.to_string().contains("password not configured"));
+        assert!(err.to_string().contains("BMS_TEST_NO_SUCH_ENV"));
+    }
+
+    #[test]
+    fn password_file_is_read_into_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pw");
+        std::fs::write(&file, "s3cret\n").unwrap();
+        let target = TargetConfig {
+            path: "/tmp/repo".into(),
+            options: BTreeMap::from([
+                ("password_env".to_string(), "BMS_TEST_NO_SUCH_ENV".to_string()),
+                ("password_file".to_string(), file.to_string_lossy().to_string()),
+            ]),
+            ..Default::default()
+        };
+        let env = restic_env(&target).unwrap();
+        assert!(env.contains(&("BMS_TEST_NO_SUCH_ENV".to_string(), "s3cret".to_string())));
+    }
 }

@@ -48,13 +48,18 @@ bms serve [--bind 127.0.0.1] [--port 8787]
 host_id: nas
 targets:
   nas:
-    kind: rsync            # rsync | rclone | restic
-    path: /srv/backups
-  cloud:
-    kind: restic
-    path: rclone:remote:backups/bms
+    path: /srv/backups/bms           # restic repo path (auto-initialized)
     options:
-      password_env: RESTIC_PASSWORD
+      password_env: RESTIC_PASSWORD  # or password_file: /path/to/pw
+    retention:
+      keep_daily: 7
+      keep_weekly: 4
+      keep_monthly: 6
+      prune: true
+  cloud:
+    path: rclone:remote:backups/bms  # restic repo over rclone transport
+    options:
+      password_file: ~/.config/backmystack/restic.pw
 default_target: nas
 apps:
   immich:
@@ -79,6 +84,13 @@ Environment overrides (useful for tests/containers):
 `BACKMYSTACK_CONFIG_DIR`, `BACKMYSTACK_STATE_DIR`, `BACKMYSTACK_DOCKER_SOCKET`,
 `BACKMYSTACK_LOG`.
 
+Targets are **restic** repositories: a local path or an `rclone:` remote URI.
+Repositories are initialized automatically on first backup, and an optional
+`retention` policy runs `restic forget --host <host_id> --keep-* --prune` after
+each successful push. The `SyncBackend` trait in `src/sync/` stays modular so
+future backends can be added (legacy `rsync`/`rclone` kinds remain accepted in
+config for compatibility).
+
 ## Snapshots
 
 Plain, browsable layout, restorable without backmystack:
@@ -102,7 +114,7 @@ Built-ins live in `plugins/<app-id>/plugin.yaml` and are embedded in the binary
 `docker-generic` is a **fallback plugin**: its matcher sets `fallback: true` and
 `runtimes: [docker, podman]`, so it only resolves containers that no specific
 plugin matched and that expose bind mounts (app id = container-name slug,
-include paths = all mount sources). It backs up raw mounts without hooks — use a
+include paths = all mount sources). It backs up raw mounts without hooks; use a
 dedicated plugin or pin an explicit app for databases. Specific plugins and
 explicit pins always win.
 

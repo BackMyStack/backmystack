@@ -47,8 +47,12 @@ bms service install
 host_id: nas
 targets:
   local:
-    kind: rsync          # restic | rclone | rsync
-    path: /srv/backups
+    path: /srv/backups/bms   # restic repo (auto-initialized); rclone:remote:path for remotes
+    options:
+      password_env: RESTIC_PASSWORD
+    retention:
+      keep_daily: 7
+      keep_weekly: 4
 default_target: local
 apps:
   demo:

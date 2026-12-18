@@ -1,4 +1,4 @@
-// backmystack web view — vanilla ES module, zero dependencies, offline capable.
+// backmystack web view: vanilla ES module, zero dependencies, offline capable.
 
 const $ = (sel) => document.querySelector(sel);
 const el = (tag, cls, text) => {
@@ -98,9 +98,9 @@ function updateThemeButton(mode) {
   const eff = effectiveTheme(mode);
   btn.textContent = THEME_ICONS[mode];
   if (mode === "system") {
-    btn.title = `Theme: follow system (currently ${eff}) — click to force dark`;
+    btn.title = `Theme: follow system (currently ${eff}), click to force dark`;
   } else {
-    btn.title = `Theme: ${mode} — click to switch to ${mode === "dark" ? "light" : "system"}`;
+    btn.title = `Theme: ${mode}, click to switch to ${mode === "dark" ? "light" : "system"}`;
   }
   btn.dataset.mode = mode;
 }
@@ -134,6 +134,25 @@ function initTheme() {
   }
 }
 
+// ---------- view routing ----------
+const VIEWS = ["apps", "discover", "plugins", "settings"];
+
+function viewFromHash() {
+  const name = (location.hash || "#apps").replace(/^#\/?/, "");
+  return VIEWS.includes(name) ? name : "apps";
+}
+
+function applyView(name) {
+  const view = VIEWS.includes(name) ? name : "apps";
+  for (const v of VIEWS) {
+    $(`#view-${v}`).classList.toggle("hidden", v !== view);
+  }
+  document.querySelectorAll("#main-nav a").forEach((a) => {
+    a.classList.toggle("active", a.dataset.view === view);
+  });
+  if (view === "settings") loadSettingsPage();
+}
+
 // ---------- modals ----------
 function showModal(id) {
   $(`#${id}`).classList.remove("hidden");
@@ -162,7 +181,7 @@ function renderAll() {
   if (!ov) return;
   $("#host-line").textContent = `host ${ov.host_id} · ${ov.apps.length} app${ov.apps.length === 1 ? "" : "s"}`;
   const target = (ov.targets || []).find((t) => t.default) || (ov.targets || [])[0];
-  $("#target-pill").textContent = target ? `${target.name} · ${target.kind}` : "no target — open settings";
+  $("#target-pill").textContent = target ? `${target.name} · ${target.kind}` : "no target, open settings";
   renderApps(ov);
   renderDiscover(ov);
   renderPlugins(ov);
@@ -352,7 +371,7 @@ async function removeApp(app) {
       entity: app.entity ? app.entity.name : "",
     });
     if (res.disabled_entity) {
-      toast(`Removed '${app.app_id}' — entity '${res.disabled_entity}' now shows up in Discover.`);
+      toast(`Removed '${app.app_id}': entity '${res.disabled_entity}' now shows up in Discover.`);
     } else {
       toast(`Removed '${app.app_id}' from config.`);
     }
@@ -423,7 +442,7 @@ function showAddAppConfig(pluginId, presetAppId) {
 
   const select = $("#add-app-entity");
   select.innerHTML = "";
-  const noneOpt = el("option", null, "None — manual host paths");
+  const noneOpt = el("option", null, "None (manual host paths)");
   noneOpt.value = "";
   select.appendChild(noneOpt);
   for (const e of ov.entities || []) {
@@ -447,7 +466,7 @@ function showAddAppConfig(pluginId, presetAppId) {
       includeInput.value = pluginIncludes.join("\n");
       includeInput.placeholder = "/path/on/host";
       hint.textContent =
-        "No entity: enter the host paths to back up (plugin defaults shown — edit as needed).";
+        "No entity: enter the host paths to back up (plugin defaults shown, edit as needed).";
     }
     excludeInput.value = (plugin.exclude_paths || []).join("\n");
   };
@@ -580,7 +599,7 @@ function renderScheduleModal() {
   const status = $("#schedule-status");
   if (snap.active) {
     status.className = "sched-status";
-    status.textContent = "Scheduler active — schedules fire while this bms serve process is running.";
+    status.textContent = "Scheduler active: schedules fire while this bms serve process is running.";
   } else if (snap.started && !snap.active) {
     status.className = "sched-status err";
     status.textContent = `Scheduler inactive: ${snap.error || "another bms serve holds the leader lock"}`;
@@ -595,7 +614,7 @@ function renderScheduleModal() {
     (sc) => (sc.apps || []).length === 0 || (sc.apps || []).includes(appId)
   );
   if (!relevant.length) {
-    const empty = el("div", "empty", "No schedules for this app yet — create one below.");
+    const empty = el("div", "empty", "No schedules for this app yet. Create one below.");
     list.appendChild(empty);
   }
   for (const sc of relevant) {
@@ -1181,14 +1200,26 @@ async function openRestore(app) {
 let settingsTargets = [];
 let settingsDefault = "";
 
+function parseRetentionText(ret) {
+  const r = ret || {};
+  const bits = [];
+  if (r.keep_last != null) bits.push(`last=${r.keep_last}`);
+  if (r.keep_daily != null) bits.push(`daily=${r.keep_daily}`);
+  if (r.keep_weekly != null) bits.push(`weekly=${r.keep_weekly}`);
+  if (r.keep_monthly != null) bits.push(`monthly=${r.keep_monthly}`);
+  return bits.join(", ");
+}
+
 function applyTargetsResponse(res) {
   settingsTargets = (res.targets || []).map((t) => ({
     name: t.name,
-    kind: t.kind,
+    kind: t.kind || "restic",
     path: t.path,
-    options: Object.entries(t.options || {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n"),
+    passwordEnv: (t.options && t.options.password_env) || "RESTIC_PASSWORD",
+    extraOptions: Object.fromEntries(
+      Object.entries(t.options || {}).filter(([k]) => k !== "password_env")
+    ),
+    retentionText: parseRetentionText(t.retention),
   }));
   settingsDefault = res.default_target || "";
 }
@@ -1216,12 +1247,17 @@ function renderConfigPage(data) {
 function readTargetsDom() {
   const rows = Array.from(document.querySelectorAll("#targets-list .target-row"));
   if (!rows.length) return;
-  settingsTargets = rows.map((row) => ({
-    name: row.querySelector('[data-field="name"]').value.trim(),
-    kind: row.querySelector('[data-field="kind"]').value,
-    path: row.querySelector('[data-field="path"]').value.trim(),
-    options: row.querySelector('[data-field="options"]').value,
-  }));
+  settingsTargets = rows.map((row, idx) => {
+    const prev = settingsTargets[idx] || {};
+    return {
+      name: row.querySelector('[data-field="name"]').value.trim(),
+      kind: prev.kind || "restic",
+      path: row.querySelector('[data-field="path"]').value.trim(),
+      passwordEnv: row.querySelector('[data-field="passwordEnv"]').value.trim(),
+      extraOptions: prev.extraOptions || {},
+      retentionText: row.querySelector('[data-field="retention"]').value,
+    };
+  });
 }
 
 function renderTargetsPage() {
@@ -1231,7 +1267,7 @@ function renderTargetsPage() {
     const empty = el("div", "empty");
     empty.appendChild(el("strong", null, "No targets yet"));
     empty.appendChild(
-      document.createTextNode("Click “+ Add target” to create your first backup destination.")
+      document.createTextNode("Click “+ Add target” to create your first restic repository target.")
     );
     list.appendChild(empty);
     return;
@@ -1242,6 +1278,7 @@ function renderTargetsPage() {
     const left = el("div", "row");
     const isDefault = settingsDefault && settingsDefault === t.name;
     left.appendChild(el("strong", null, t.name || "(unnamed)"));
+    left.appendChild(el("span", "badge", t.kind === "restic" ? "restic" : `${t.kind} (legacy)`));
     if (isDefault) left.appendChild(el("span", "badge ok", "★ default"));
     head.appendChild(left);
     const headActions = el("div", "row");
@@ -1279,29 +1316,26 @@ function renderTargetsPage() {
     nameInput.placeholder = "name (e.g. nas)";
     nameInput.dataset.field = "name";
     nameInput.spellcheck = false;
-    const kindSel = document.createElement("select");
-    kindSel.dataset.field = "kind";
-    for (const k of ["rsync", "rclone", "restic"]) {
-      const opt = el("option", null, k);
-      opt.value = k;
-      kindSel.appendChild(opt);
-    }
-    kindSel.value = t.kind || "rsync";
     const pathInput = document.createElement("input");
     pathInput.value = t.path;
-    pathInput.placeholder = "/srv/backups or remote:bucket/prefix";
+    pathInput.placeholder = "/srv/backups/bms or rclone:remote:bms";
     pathInput.dataset.field = "path";
     pathInput.spellcheck = false;
-    const optInput = document.createElement("input");
-    optInput.value = t.options || "";
-    optInput.placeholder = "key=value per line (e.g. password_env=RESTIC_PASSWORD)";
-    optInput.dataset.field = "options";
-    optInput.spellcheck = false;
+    const passInput = document.createElement("input");
+    passInput.value = t.passwordEnv || "RESTIC_PASSWORD";
+    passInput.placeholder = "RESTIC_PASSWORD";
+    passInput.dataset.field = "passwordEnv";
+    passInput.spellcheck = false;
+    const retInput = document.createElement("input");
+    retInput.value = t.retentionText || "";
+    retInput.placeholder = "daily=7, weekly=4, monthly=6";
+    retInput.dataset.field = "retention";
+    retInput.spellcheck = false;
 
     grid.appendChild(field("Name", nameInput));
-    grid.appendChild(field("Kind", kindSel));
-    grid.appendChild(field("Path / repo", pathInput));
-    grid.appendChild(field("Options", optInput));
+    grid.appendChild(field("Repository path / URI", pathInput));
+    grid.appendChild(field("Password env var", passInput));
+    grid.appendChild(field("Retention", retInput));
     row.appendChild(grid);
     list.appendChild(row);
   });
@@ -1316,40 +1350,74 @@ function addTargetRow() {
     n += 1;
     name = `${base}${n}`;
   }
-  settingsTargets.push({ name, kind: "rsync", path: "", options: "" });
+  settingsTargets.push({
+    name,
+    kind: "restic",
+    path: "",
+    passwordEnv: "RESTIC_PASSWORD",
+    extraOptions: {},
+    retentionText: "",
+  });
   if (!settingsDefault) settingsDefault = name;
   renderTargetsPage();
+}
+
+function parseRetentionInput(text, targetName) {
+  const retention = { prune: true };
+  const keyMap = {
+    last: "keep_last",
+    keep_last: "keep_last",
+    daily: "keep_daily",
+    keep_daily: "keep_daily",
+    weekly: "keep_weekly",
+    keep_weekly: "keep_weekly",
+    monthly: "keep_monthly",
+    keep_monthly: "keep_monthly",
+  };
+  for (const raw of (text || "").split(/[,\n]/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const eq = line.indexOf("=");
+    if (eq < 1) {
+      throw new Error(`target '${targetName}': invalid retention '${line}' (try daily=7, weekly=4, monthly=6)`);
+    }
+    const key = line.slice(0, eq).trim().toLowerCase();
+    const val = Number(line.slice(eq + 1).trim());
+    const fieldName = keyMap[key];
+    if (!fieldName) {
+      throw new Error(`target '${targetName}': unknown retention key '${key}'`);
+    }
+    if (!Number.isInteger(val) || val < 0) {
+      throw new Error(`target '${targetName}': invalid retention value for '${key}'`);
+    }
+    retention[fieldName] = val;
+  }
+  return retention;
 }
 
 async function saveTargetsPage() {
   readTargetsDom();
   const status = $("#targets-status");
   const targets = {};
-  for (const t of settingsTargets) {
-    if (!t.name) {
-      status.textContent = "Every target needs a name.";
-      return;
-    }
-    if (targets[t.name]) {
-      status.textContent = `Duplicate target name '${t.name}'.`;
-      return;
-    }
-    if (!t.path) {
-      status.textContent = `Target '${t.name}' needs a path.`;
-      return;
-    }
-    const options = {};
-    for (const rawLine of (t.options || "").split("\n")) {
-      const line = rawLine.trim();
-      if (!line) continue;
-      const eq = line.indexOf("=");
-      if (eq < 1) {
-        status.textContent = `Target '${t.name}': invalid option '${line}' (expected key=value).`;
-        return;
+  try {
+    for (const t of settingsTargets) {
+      if (!t.name) throw new Error("Every target needs a name.");
+      if (targets[t.name]) throw new Error(`Duplicate target name '${t.name}'.`);
+      if (!t.path) throw new Error(`Target '${t.name}' needs a repository path.`);
+      const options = Object.assign({}, t.extraOptions || {});
+      if (t.passwordEnv && t.passwordEnv !== "RESTIC_PASSWORD") {
+        options.password_env = t.passwordEnv;
       }
-      options[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+      targets[t.name] = {
+        kind: t.kind || "restic",
+        path: t.path,
+        options,
+        retention: parseRetentionInput(t.retentionText, t.name),
+      };
     }
-    targets[t.name] = { kind: t.kind, path: t.path, options };
+  } catch (e) {
+    status.textContent = e.message;
+    return;
   }
   if (settingsDefault && !targets[settingsDefault]) settingsDefault = "";
   status.textContent = "saving…";
@@ -1393,25 +1461,6 @@ async function saveConfigPage() {
   } catch (e) {
     status.textContent = `error: ${e.message}`;
   }
-}
-
-// ---------- view routing ----------
-const VIEWS = ["apps", "discover", "plugins", "settings"];
-
-function viewFromHash() {
-  const name = (location.hash || "#apps").replace(/^#\/?/, "");
-  return VIEWS.includes(name) ? name : "apps";
-}
-
-function applyView(name) {
-  const view = VIEWS.includes(name) ? name : "apps";
-  for (const v of VIEWS) {
-    $(`#view-${v}`).classList.toggle("hidden", v !== view);
-  }
-  document.querySelectorAll("#main-nav a").forEach((a) => {
-    a.classList.toggle("active", a.dataset.view === view);
-  });
-  if (view === "settings") loadSettingsPage();
 }
 
 // ---------- wiring ----------
