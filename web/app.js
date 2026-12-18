@@ -1792,9 +1792,6 @@ function init() {
     const next = THEME_CYCLE[currentThemeMode()];
     applyTheme(next);
   });
-  $("#settings-btn").addEventListener("click", () => {
-    location.hash = "#settings";
-  });
   $("#target-pill").addEventListener("click", () => {
     location.hash = "#settings";
   });
