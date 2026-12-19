@@ -154,9 +154,10 @@ Defaults: `--bind 127.0.0.1 --port 8787`. Serves the embedded single-page web vi
 ## `bms service`
 
 ```sh
-bms service print  [--bind <BIND>] [--port <PORT>]
+bms service print   [--bind <BIND>] [--port <PORT>]
 bms service install [--bind <BIND>] [--port <PORT>] [--no-start] [--install-deps]
 bms service status
+bms service restart
 bms service uninstall
 ```
 
@@ -166,7 +167,7 @@ Manages `bms serve` as an OS service so backups, schedules and the web UI run un
 - **macOS**: LaunchAgent `~/Library/LaunchAgents/com.backmystack.serve.plist` (`RunAtLoad`, `KeepAlive`, logs `~/Library/Logs/backmystack.log`).
 - **Windows**: Scheduled Task `BackMyStack` at logon (`schtasks /SC ONLOGON /RL LIMITED`).
 
-Options: `--bind`/`--port` for the served instance, `--no-start` (write definition only), `--install-deps` (non-interactively install missing prerequisites `restic` + `rclone` via pacman/apt/dnf/zypper/apk/brew/winget; `install` otherwise prompts when `restic` is missing). `status` and `uninstall` take no extra options beyond global flags.
+Options: `--bind`/`--port` for the served instance, `--no-start` (write definition only), `--install-deps` (non-interactively install missing prerequisites `restic` + `rclone` via pacman/apt/dnf/zypper/apk/brew/winget; `install` otherwise prompts when `restic` is missing). `install` also restarts an already-active service so a newly installed binary takes effect. `service restart` restarts the installed service (systemd user unit / launchd agent / Task Scheduler task) without rewriting its definition; useful after `install.sh` or a manual binary update. `status` and `uninstall` take no extra options beyond global flags.
 
 ## Configuration file
 

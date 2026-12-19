@@ -42,6 +42,8 @@ pub fn router(service: Arc<ActionService>) -> Router {
         .route("/api/v1/plugins/{id}", get(api::get_plugin).put(api::put_plugin))
         .route("/api/v1/config", get(api::get_config).put(api::put_config))
         .route("/api/v1/targets", get(api::get_targets).put(api::put_targets))
+        .route("/api/v1/targets/generate-password", post(api::generate_target_password))
+        .route("/api/v1/targets/validate", post(api::validate_targets))
         .route("/api/v1/retention", get(api::get_retention).put(api::put_retention))
         .fallback(static_handler)
         .layer(TraceLayer::new_for_http())

@@ -1350,6 +1350,8 @@ const STORAGE_PROVIDERS = {
 let settingsTargets = [];
 let settingsDefault = "";
 let settingsDefaultRetention = {};
+let targetsInvalid = false;
+let validateTimer = null;
 
 function detectProvider(path) {
   const p = (path || "").trim();
@@ -1430,6 +1432,7 @@ function applyTargetsResponse(res) {
       .map(([k, v]) => `${k}=${v}`)
       .join("\n"),
     retentionText: parseRetentionText(t.retention),
+    warnings: t.warnings || [],
   }));
   settingsDefault = res.default_target || "";
   settingsDefaultRetention = res.default_retention || {};
@@ -1444,6 +1447,8 @@ async function loadSettingsPage() {
     applyTargetsResponse(targetsRes);
     renderToolsStatus(targetsRes.tools || {});
     renderTargetsPage();
+    targetsInvalid = settingsTargets.some((t) => (t.warnings || []).length > 0);
+    updateSaveTargetsState();
     renderDefaultRetention();
     renderConfigBackupStatus();
     renderReloadStatus();
@@ -1476,6 +1481,7 @@ function readTargetsDom() {
       extraOptions: prev.extraOptions || {},
       envText: row.querySelector('[data-field="env"]').value,
       retentionText: row.querySelector('[data-field="retention"]').value,
+      warnings: prev.warnings || [],
     };
   });
 }
@@ -1590,14 +1596,173 @@ function renderTargetsPage() {
     grid.appendChild(field("Storage preset", providerSel));
     grid.appendChild(field("Repository path / URI", pathInput, "span2"));
     grid.appendChild(field("Password env var", passInput));
-    grid.appendChild(field("Password file", fileInput));
+    const fileWrap = el("div");
+    fileWrap.appendChild(el("label", null, "Password file"));
+    const fileRow = el("div", "row file-row");
+    fileRow.appendChild(fileInput);
+    const genBtn = el("button", null, "Generate");
+    genBtn.type = "button";
+    genBtn.title = "Generate a random restic password, save it in the secrets folder and fill this field";
+    genBtn.addEventListener("click", () => generateTargetPassword(idx, fileInput, nameInput.value));
+    fileRow.appendChild(genBtn);
+    fileWrap.appendChild(fileRow);
+    grid.appendChild(fileWrap);
     grid.appendChild(field("Cache dir", cacheInput));
     grid.appendChild(field("Compression", compSel));
     grid.appendChild(field("Env vars (key=value per line)", envInput, "span2"));
     grid.appendChild(field("Retention override", retInput, "span2"));
     row.appendChild(grid);
+    // Saved warnings come from the API; mark password fields red immediately.
+    if ((t.warnings || []).length) {
+      const msg = t.warnings.join(" ");
+      passInput.classList.add("invalid");
+      fileInput.classList.add("invalid");
+      passInput.title = msg;
+      fileInput.title = msg;
+    }
+    const revalidate = () => scheduleTargetValidation();
+    passInput.addEventListener("input", revalidate);
+    fileInput.addEventListener("input", revalidate);
+    envInput.addEventListener("input", revalidate);
     list.appendChild(row);
   });
+}
+
+async function generateTargetPassword(idx, fileInput, targetName) {
+  try {
+    readTargetsDom();
+    const res = await postJson("/api/v1/targets/generate-password", {
+      name: targetName || "target",
+    });
+    fileInput.value = res.password_file;
+    toast(`Generated password file: ${res.password_file} (click Save targets)`);
+    const row = fileInput.closest(".target-row");
+    if (row) {
+      row.querySelectorAll(".target-note").forEach((n) => n.remove());
+      const note = el("div", "target-warnings target-note");
+      note.appendChild(el("div", "warn-title", "Generated restic password — save it now"));
+      note.appendChild(
+        el(
+          "div",
+          "meta",
+          `Saved to ${res.password_file} (mode 600). It is not included in config backups, so store it in your password manager too.`
+        )
+      );
+      const line = el("div", "row");
+      line.appendChild(el("code", "generated-password", res.password));
+      const copyBtn = el("button", null, "Copy");
+      copyBtn.type = "button";
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(res.password);
+          toast("Password copied to clipboard");
+        } catch {
+          toast("Copy failed; select the password text manually", "err");
+        }
+      });
+      line.appendChild(copyBtn);
+      note.appendChild(line);
+      row.appendChild(note);
+    }
+    renderConfigBackupStatus();
+    scheduleTargetValidation(0);
+  } catch (e) {
+    toast(`Generate password failed: ${e.message}`, "err");
+  }
+}
+
+function parseKeyValueLinesSafe(text) {
+  const map = {};
+  for (const raw of (text || "").split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    const eq = line.indexOf("=");
+    if (eq > 0) map[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+  }
+  return map;
+}
+
+function optionsFromDraft(t) {
+  const options = Object.assign({}, t.extraOptions || {});
+  if (t.passwordEnv && t.passwordEnv !== "RESTIC_PASSWORD") {
+    options.password_env = t.passwordEnv;
+  }
+  if (t.passwordFile) options.password_file = t.passwordFile;
+  if (t.cacheDir) options.cache_dir = t.cacheDir;
+  if (t.compression && t.compression !== "default") {
+    options.compression = t.compression;
+  }
+  return options;
+}
+
+function updateSaveTargetsState(message) {
+  const btn = $("#targets-save-btn");
+  const status = $("#targets-status");
+  if (btn) btn.disabled = targetsInvalid;
+  if (targetsInvalid) {
+    if (status) {
+      status.textContent =
+        message || "Fix the password configuration (red fields) before saving targets.";
+    }
+  } else if (status && (status.textContent || "").startsWith("Fix the password")) {
+    status.textContent = "";
+  }
+}
+
+function applyValidationResults(results) {
+  const rows = Array.from(document.querySelectorAll("#targets-list .target-row"));
+  targetsInvalid = false;
+  let firstMsg = "";
+  rows.forEach((row, idx) => {
+    const res = results[idx] || { ok: true, warnings: [] };
+    const passInput = row.querySelector('[data-field="passwordEnv"]');
+    const fileInput = row.querySelector('[data-field="passwordFile"]');
+    const inputs = [passInput, fileInput].filter(Boolean);
+    if (!res.ok) {
+      targetsInvalid = true;
+      const msg = (res.warnings || []).join(" ");
+      if (!firstMsg) firstMsg = msg;
+      for (const input of inputs) {
+        input.classList.add("invalid");
+        input.title = msg;
+      }
+    } else {
+      for (const input of inputs) {
+        input.classList.remove("invalid");
+        input.removeAttribute("title");
+      }
+    }
+  });
+  updateSaveTargetsState(firstMsg);
+}
+
+async function validateTargetsNow() {
+  readTargetsDom();
+  if (!settingsTargets.length) {
+    targetsInvalid = false;
+    updateSaveTargetsState();
+    return;
+  }
+  const targets = settingsTargets.map((t) => ({
+    name: t.name,
+    kind: t.kind || "restic",
+    path: t.path || "/",
+    options: optionsFromDraft(t),
+    env: parseKeyValueLinesSafe(t.envText),
+    retention: { prune: true },
+  }));
+  try {
+    const res = await postJson("/api/v1/targets/validate", { targets });
+    applyValidationResults(res.results || []);
+  } catch (e) {
+    targetsInvalid = false;
+    updateSaveTargetsState();
+  }
+}
+
+function scheduleTargetValidation(delay = 250) {
+  clearTimeout(validateTimer);
+  validateTimer = setTimeout(validateTargetsNow, delay);
 }
 
 function addTargetRow() {
@@ -1621,6 +1786,7 @@ function addTargetRow() {
     extraOptions: {},
     envText: "",
     retentionText: "",
+    warnings: [],
   });
   if (!settingsDefault) settingsDefault = name;
   renderTargetsPage();
@@ -1675,6 +1841,11 @@ function parseRetentionInput(text, targetName) {
 
 async function saveTargetsPage() {
   readTargetsDom();
+  if (targetsInvalid) {
+    $("#targets-status").textContent =
+      "Fix the password configuration (red fields) before saving targets.";
+    return;
+  }
   const status = $("#targets-status");
   const targets = {};
   try {
@@ -1714,7 +1885,10 @@ async function saveTargetsPage() {
     });
     applyTargetsResponse(res);
     renderTargetsPage();
+    targetsInvalid = settingsTargets.some((t) => (t.warnings || []).length > 0);
+    updateSaveTargetsState();
     renderDefaultRetention();
+    renderConfigBackupStatus();
     $("#targets-status").textContent = "Targets saved.";
     toast("Targets saved");
     await loadOverview();
@@ -1978,6 +2152,8 @@ async function saveConfigPage() {
     applyTargetsResponse(targetsRes);
     renderToolsStatus(targetsRes.tools || {});
     renderTargetsPage();
+    targetsInvalid = settingsTargets.some((t) => (t.warnings || []).length > 0);
+    updateSaveTargetsState();
     renderDefaultRetention();
     renderConfigBackupStatus();
     renderReloadStatus();

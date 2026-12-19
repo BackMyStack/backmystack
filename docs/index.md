@@ -98,6 +98,16 @@ docker_socket: /var/run/docker.sock
 env: {}
 ```
 
+Restic targets require a usable password. In Settings, a target whose password
+is not configured (service environment variable not populated, missing/empty
+password file or target Env vars) highlights the **Password env var** and
+**Password file** fields in red and blocks **Save targets** (the API rejects
+such saves too) until a password source is set. Each target row has a
+**Generate** button that creates a random password in
+`~/.config/backmystack/secrets/<target>.restic.pw` (mode 600) and fills the
+Password file field. Password files are not part of the config backup bundle, so
+save the generated password too.
+
 Target layout (plain, browsable, restorable without BackMyStack):
 
 ```text

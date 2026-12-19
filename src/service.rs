@@ -163,6 +163,50 @@ pub fn uninstall() -> Result<()> {
     }
 }
 
+/// Whether a service definition is installed on this host.
+pub fn is_installed() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux_unit_path().map(|p| p.exists()).unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_plist_path().map(|p| p.exists()).unwrap_or(false)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("schtasks")
+            .args(["/Query", "/TN", WINDOWS_TASK])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+/// Restart the installed service so it picks up a new binary.
+pub fn restart() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_restart()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_restart()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows_restart()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        Err(BmsError::Config("service restart is not supported on this OS".into()))
+    }
+}
+
 pub fn status() -> Result<()> {
     #[cfg(target_os = "linux")]
     {
@@ -213,6 +257,9 @@ fn linux_install(bin: &Path, bind: &str, port: u16, no_start: bool) -> Result<()
             "systemctl --user enable --now failed; check `systemctl --user status backmystack.service`".into(),
         ));
     }
+    // `enable --now` does not restart an already-active unit; restart so a
+    // newly installed binary (or changed definition) takes effect.
+    let _ = run_cmd("systemctl", &["--user", "restart", &format!("{SERVICE_NAME}.service")]);
     println!("enabled and started {SERVICE_NAME}.service (systemd --user)");
     linux_ensure_linger();
     println!("web view: http://{bind}:{port}  (logs: journalctl --user -u {SERVICE_NAME} -f)");
@@ -253,6 +300,28 @@ fn linux_uninstall() -> Result<()> {
         println!("no service unit at {}", path.display());
     }
     let _ = run_cmd("systemctl", &["--user", "daemon-reload"]);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_restart() -> Result<()> {
+    let path = linux_unit_path()?;
+    if !path.exists() {
+        return Err(BmsError::Config(format!(
+            "service {SERVICE_NAME}.service is not installed ({} not found); run `bms service install` first",
+            path.display()
+        )));
+    }
+    let status = run_cmd(
+        "systemctl",
+        &["--user", "restart", &format!("{SERVICE_NAME}.service")],
+    )?;
+    if !status.success() {
+        return Err(BmsError::Config(format!(
+            "systemctl --user restart {SERVICE_NAME}.service failed"
+        )));
+    }
+    println!("restarted {SERVICE_NAME}.service (systemd --user)");
     Ok(())
 }
 
@@ -332,6 +401,33 @@ fn macos_uninstall() -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_restart() -> Result<()> {
+    let path = macos_plist_path()?;
+    if !path.exists() {
+        return Err(BmsError::Config(format!(
+            "LaunchAgent {LAUNCHD_LABEL} is not installed ({} not found); run `bms service install` first",
+            path.display()
+        )));
+    }
+    let uid = macos_uid()?;
+    let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
+    let status = run_cmd("launchctl", &["kickstart", "-k", &target])?;
+    if !status.success() {
+        // Fall back to bootout + bootstrap if it was not loaded.
+        let domain = format!("gui/{uid}");
+        let _ = run_cmd("launchctl", &["bootout", &target]);
+        let status = run_cmd("launchctl", &["bootstrap", &domain, &path.to_string_lossy()])?;
+        if !status.success() {
+            return Err(BmsError::Config(format!(
+                "launchctl restart of {LAUNCHD_LABEL} failed"
+            )));
+        }
+    }
+    println!("restarted LaunchAgent {LAUNCHD_LABEL}");
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn macos_status() -> Result<()> {
     let uid = macos_uid()?;
     let target = format!("gui/{uid}/{LAUNCHD_LABEL}");
@@ -369,6 +465,7 @@ fn windows_install(bin: &Path, bind: &str, port: u16, no_start: bool) -> Result<
     }
     println!("created scheduled task '{WINDOWS_TASK}' (at logon)");
     if !no_start {
+        let _ = run_cmd("schtasks", &["/End", "/TN", WINDOWS_TASK]);
         let _ = run_cmd("schtasks", &["/Run", "/TN", WINDOWS_TASK]);
         println!("started task '{WINDOWS_TASK}'");
     }
@@ -385,6 +482,29 @@ fn windows_uninstall() -> Result<()> {
     } else {
         println!("deleted scheduled task '{WINDOWS_TASK}'");
     }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_restart() -> Result<()> {
+    let query = Command::new("schtasks")
+        .args(["/Query", "/TN", WINDOWS_TASK])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !query {
+        return Err(BmsError::Config(format!(
+            "scheduled task '{WINDOWS_TASK}' is not installed; run `bms service install` first"
+        )));
+    }
+    let _ = run_cmd("schtasks", &["/End", "/TN", WINDOWS_TASK]);
+    let status = run_cmd("schtasks", &["/Run", "/TN", WINDOWS_TASK])?;
+    if !status.success() {
+        return Err(BmsError::Config(format!(
+            "schtasks /Run failed for '{WINDOWS_TASK}'"
+        )));
+    }
+    println!("restarted scheduled task '{WINDOWS_TASK}'");
     Ok(())
 }
 

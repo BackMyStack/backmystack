@@ -79,6 +79,52 @@ pub fn restic_env(target: &TargetConfig) -> Result<Vec<(String, String)>> {
     Ok(env)
 }
 
+/// Non-fatal configuration warnings for a restic target, surfaced in the UI so
+/// missing passwords (env var not populated, missing password file) are caught
+/// before a backup/snapshot listing fails.
+pub fn target_warnings(target: &TargetConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if target.kind != "restic" {
+        return warnings;
+    }
+    let password_env = target
+        .options
+        .get("password_env")
+        .cloned()
+        .unwrap_or_else(|| "RESTIC_PASSWORD".to_string());
+    let env_set = std::env::var(&password_env)
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let target_env_set = target
+        .env
+        .get(&password_env)
+        .map(|v| !v.is_empty())
+        .unwrap_or(false);
+    let has_password = target
+        .options
+        .get("password")
+        .map(|p| !p.is_empty())
+        .unwrap_or(false);
+    let password_file = target
+        .options
+        .get("password_file")
+        .filter(|f| !f.trim().is_empty());
+
+    if !env_set && !target_env_set && !has_password && password_file.is_none() {
+        warnings.push(format!(
+            "Restic password not configured: the bms service has no {password_env} environment variable. Set a Password file on this target, add {password_env}=... under Env vars, or export {password_env} for the service. Backups and snapshot listing will fail until then."
+        ));
+    } else if let Some(file) = password_file {
+        let path = crate::config::expand_tilde(file);
+        match std::fs::read_to_string(&path) {
+            Ok(content) if !content.trim().is_empty() => {}
+            Ok(_) => warnings.push(format!("Password file '{file}' is empty.")),
+            Err(e) => warnings.push(format!("Password file '{file}' is not readable: {e}")),
+        }
+    }
+    warnings
+}
+
 /// Create the repository when it does not exist yet (`restic init`).
 async fn ensure_repo(
     target: &TargetConfig,
@@ -364,6 +410,43 @@ mod tests {
         assert!(args.contains(&"7".to_string()));
         assert!(args.contains(&"--prune".to_string()));
         assert!(!args.contains(&"--keep-monthly".to_string()));
+    }
+
+    #[test]
+    fn target_warnings_flag_unset_password_and_missing_file() {
+        let env_var = "BMS_TEST_NO_SUCH_PW_ENV";
+        let target = TargetConfig {
+            path: "/tmp/repo".into(),
+            options: BTreeMap::from([("password_env".to_string(), env_var.to_string())]),
+            ..Default::default()
+        };
+        let warnings = target_warnings(&target);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(env_var));
+
+        // Populated via target env -> no warning.
+        let mut populated = target.clone();
+        populated.env.insert(env_var.to_string(), "secret".to_string());
+        assert!(target_warnings(&populated).is_empty());
+
+        // Missing / empty / valid password files.
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("nope.pw");
+        let mut with_missing_file = target.clone();
+        with_missing_file.options.insert("password_file".into(), missing.to_string_lossy().to_string());
+        assert!(target_warnings(&with_missing_file)[0].contains("not readable"));
+
+        let empty = dir.path().join("empty.pw");
+        std::fs::write(&empty, "  \n").unwrap();
+        let mut with_empty_file = target.clone();
+        with_empty_file.options.insert("password_file".into(), empty.to_string_lossy().to_string());
+        assert!(target_warnings(&with_empty_file)[0].contains("empty"));
+
+        let good = dir.path().join("good.pw");
+        std::fs::write(&good, "secret\n").unwrap();
+        let mut with_good_file = target.clone();
+        with_good_file.options.insert("password_file".into(), good.to_string_lossy().to_string());
+        assert!(target_warnings(&with_good_file).is_empty());
     }
 
     #[test]

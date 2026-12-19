@@ -355,6 +355,15 @@ fn backup_without_apps_exits_3() {
 }
 
 #[test]
+fn service_restart_reports_missing_service() {
+    let env = Env::new();
+    let output = env.cmd().args(["service", "restart", "--json"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("not installed"), "unexpected stderr: {stderr}");
+}
+
+#[test]
 fn docs_export_writes_vitepress_pages() {
     let env = Env::new();
     let out = env.dir.path().join("docs/reference/actions");

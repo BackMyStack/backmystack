@@ -11,6 +11,7 @@ pub mod hooks;
 pub mod plugin;
 pub mod reload;
 pub mod scheduler;
+pub mod secrets;
 pub mod service;
 pub mod state;
 pub mod sync;

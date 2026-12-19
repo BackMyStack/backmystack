@@ -638,6 +638,7 @@ fn targets_value(service: &ActionService) -> Value {
                 "options": t.options,
                 "env": t.env,
                 "retention": t.retention,
+                "warnings": crate::sync::restic::target_warnings(t),
             })
         })
         .collect();
@@ -717,6 +718,15 @@ pub async fn put_targets(
             ))));
         }
     }
+    for (name, target) in &body.targets {
+        let warnings = crate::sync::restic::target_warnings(target);
+        if !warnings.is_empty() {
+            return Err(ApiError(BmsError::Config(format!(
+                "target '{name}': {}",
+                warnings.join(" ")
+            ))));
+        }
+    }
     let mut cfg = service.engine.config();
     cfg.targets = body.targets;
     cfg.default_target = body
@@ -725,6 +735,54 @@ pub async fn put_targets(
         .filter(|s| !s.is_empty());
     write_config(&service, cfg)?;
     Ok(Json(targets_value(&service)))
+}
+
+pub async fn generate_target_password(
+    State(_service): State<Arc<ActionService>>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    let name = body
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("target");
+    let (path, password) = crate::secrets::generate_restic_password_file(name)?;
+    Ok(Json(json!({
+        "password_file": path.to_string_lossy().to_string(),
+        "password": password,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ValidateTargetEntry {
+    #[serde(default)]
+    pub name: String,
+    #[serde(flatten)]
+    pub target: crate::config::TargetConfig,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ValidateTargetsRequest {
+    pub targets: Vec<ValidateTargetEntry>,
+}
+
+/// Live validation for the target editor: returns per-target warnings in the
+/// same order as the submitted array.
+pub async fn validate_targets(
+    Json(body): Json<ValidateTargetsRequest>,
+) -> ApiResult<Json<Value>> {
+    let results: Vec<Value> = body
+        .targets
+        .iter()
+        .map(|entry| {
+            let warnings = crate::sync::restic::target_warnings(&entry.target);
+            json!({
+                "name": entry.name,
+                "ok": warnings.is_empty(),
+                "warnings": warnings,
+            })
+        })
+        .collect();
+    Ok(Json(json!({"results": results})))
 }
 
 pub async fn get_retention(State(service): State<Arc<ActionService>>) -> ApiResult<Json<Value>> {

@@ -113,6 +113,8 @@ pub enum ServiceCmd {
     Status,
     /// Stop, disable and remove the service definition.
     Uninstall,
+    /// Restart the installed service (e.g. after installing a new binary).
+    Restart,
 }
 
 #[derive(Args, Debug)]
@@ -246,6 +248,7 @@ pub async fn run() -> ExitCode {
                 .and_then(|bin| crate::service::print(&bin, &args.bind, args.port)),
             ServiceCmd::Status => crate::service::status(),
             ServiceCmd::Uninstall => crate::service::uninstall(),
+            ServiceCmd::Restart => crate::service::restart(),
         };
         return match result {
             Ok(()) => ExitCode::SUCCESS,

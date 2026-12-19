@@ -24,7 +24,7 @@ powershell -c "irm https://raw.githubusercontent.com/BackMyStack/backmystack/mai
 bms service install              # prompts to install missing restic/rclone, add --install-deps for non-interactive
 ```
 
-Linux (x86_64/aarch64), macOS (Intel/Apple Silicon) and Windows (x64) binaries are attached to every GitHub Release. The installer verifies SHA-256 checksums and puts `bms` and `backmystack` in `~/.local/bin` (Linux/macOS; `BMS_VERSION` and `BMS_INSTALL_DIR` supported). Alternatively build from source with `cargo install --path .` (or `cargo build --release`). `bms serve` hosts the web UI, in-app scheduler and live reload at http://127.0.0.1:8787 by default.
+Linux (x86_64/aarch64), macOS (Intel/Apple Silicon) and Windows (x64) binaries are attached to every GitHub Release. The installer verifies SHA-256 checksums and puts `bms` and `backmystack` in `~/.local/bin` (Linux/macOS; `BMS_VERSION` and `BMS_INSTALL_DIR` supported). After installing a new binary, run `bms service restart` to reload an already-installed service. Alternatively build from source with `cargo install --path .` (or `cargo build --release`). `bms serve` hosts the web UI, in-app scheduler and live reload at http://127.0.0.1:8787 by default.
 
 ## Docs
 
