@@ -284,9 +284,29 @@ fn linux_ensure_linger() {
         println!("linger already enabled for '{user}' (service runs without an active login)");
         return;
     }
-    println!(
-        "note: linger is not enabled for '{user}': the service stops when you log out.\n      Run `sudo loginctl enable-linger {user}` to keep backups running without an active login."
-    );
+    let interactive = {
+        use std::io::IsTerminal;
+        std::io::stdin().is_terminal()
+    };
+    if !interactive {
+        println!(
+            "note: linger is not enabled for '{user}': the service stops when you log out.\n      Run `sudo loginctl enable-linger {user}` to keep backups running without an active login."
+        );
+        return;
+    }
+    println!("enabling linger for '{user}' (may prompt for authentication)...");
+    let enabled = Command::new("loginctl")
+        .args(["enable-linger", &user])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if enabled {
+        println!("enabled linger for '{user}' (service runs at boot without an active login)");
+    } else {
+        println!(
+            "note: could not enable linger automatically. Run `sudo loginctl enable-linger {user}` to keep backups running without an active login."
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

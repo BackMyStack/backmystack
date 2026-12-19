@@ -163,7 +163,7 @@ bms service uninstall
 
 Manages `bms serve` as an OS service so backups, schedules and the web UI run unattended:
 
-- **Linux**: systemd user unit `~/.config/systemd/user/backmystack.service` (`Restart=on-failure`, `ExecReload=/bin/kill -HUP $MAINPID`), enabled with `systemctl --user enable --now`; hints to run `sudo loginctl enable-linger $USER` so it runs without an active login.
+- **Linux**: systemd user unit `~/.config/systemd/user/backmystack.service` (`Restart=on-failure`, `ExecReload=/bin/kill -HUP $MAINPID`), enabled and (re)started with `systemctl --user enable --now`. It then attempts `loginctl enable-linger $USER` so the service runs at boot without an active login (interactive installs may prompt for polkit authentication; if that fails or the install is non-interactive it prints the `sudo loginctl enable-linger $USER` hint instead).
 - **macOS**: LaunchAgent `~/Library/LaunchAgents/com.backmystack.serve.plist` (`RunAtLoad`, `KeepAlive`, logs `~/Library/Logs/backmystack.log`).
 - **Windows**: Scheduled Task `BackMyStack` at logon (`schtasks /SC ONLOGON /RL LIMITED`).
 
